@@ -22,7 +22,7 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
         $functionNames = @(
             'Send-File', 'Invoke-Checked', 'New-RemoteTarget', 'Invoke-RemoteCommand', 'Invoke-RemoteScript',
             'New-RemoteStage', 'Send-RemoteStageFile', 'Invoke-StagedScript', 'Remove-RemoteStage',
-            'Get-CurrentIdentitySid', 'Get-ProfileImagePath', 'Assert-ProfileUserContext', 'Get-FailureClass', 'Get-SshHostOs', 'Assert-RemoteRunSucceeded',
+            'Get-CurrentIdentitySid', 'Get-ProfileImagePath', 'Assert-ProfileUserContext', 'Get-FailureClass', 'Get-FailureText', 'Get-SshHostOs', 'Assert-RemoteRunSucceeded',
             'Get-SshExecutable', 'Invoke-SshConfigDump', 'Get-EffectiveSshSettings', 'Get-BomLength', 'Assert-SshConfigSafeToEvaluate',
             'Get-PrincipalPlan', 'New-PrincipalConfigBytes', 'Assert-PrincipalConfigEffective', 'Set-DesktopPrincipal'
         )
@@ -313,6 +313,47 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             }
             { Invoke-Checked (New-Result -Code 0 -Err 'noise') 'x' } | Should Not Throw
         }
+
+        It 'names the ssh cause of a connection failure from a fixed list, and only for connection failures' {
+            $cases = @(
+                @{ Code = 255; Err = 'ssh_dispatch_run_fatal: Connection to 10.0.0.1 port 22: Connection timed out'; Text = 'host not reachable (Connection timed out)' },
+                @{ Code = 255; Err = 'Timeout, server not responding.'; Text = 'host not reachable (Timeout, server not responding)' },
+                @{ Code = 255; Err = 'Operation timed out after 600 s (local limit)'; Text = 'host not reachable (Operation timed out)' },
+                @{ Code = 255; Err = 'x@h: Permission denied (publickey).'; Text = 'authentication failed (public key denied)' },
+                @{ Code = 255; Err = 'something new'; Text = 'ssh connection error' },
+                @{ Code = 1; Err = 'Connection timed out while downloading'; Text = 'unclassified' }
+            )
+            foreach ($case in $cases) {
+                Get-FailureText -Result (New-Result -Code $case.Code -Err $case.Err) | Should Be $case.Text
+            }
+        }
+
+        It 'repeats a dropped ssh call, stops a hanging one, and never repeats a refused login' {
+            $fakeDir = Join-Path $sandbox ('fake-ssh-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $fakeDir -Force | Out-Null
+            $counter = Join-Path $fakeDir 'count.txt'
+            $fake = Join-Path $fakeDir 'ssh.cmd'
+            # %~dp0 keeps the batch file free of the profile path, which cmd would misread outside ASCII.
+            [System.IO.File]::WriteAllText($fake, "@echo off`r`necho x>>`"%~dp0count.txt`"`r`nif exist `"%~dp0mode-drop.txt`" (echo ssh_dispatch_run_fatal: Connection timed out 1>&2 & exit /b 255)`r`nif exist `"%~dp0mode-denied.txt`" (echo Permission denied 1>&2 & exit /b 255)`r`nping -n 30 127.0.0.1 >nul`r`n", $utf8)
+            $oldPath = $env:PATH
+            $env:PATH = $fakeDir + ';' + $env:PATH
+            try {
+                'x' | Set-Content (Join-Path $fakeDir 'mode-drop.txt')
+                $dropped = Send-FileReal -Exe 'ssh' -Arguments 'host' -InputPath $nullInput -Retries 1
+                $dropped.Code | Should Be 255
+                @(Get-Content $counter).Count | Should Be 2
+                Remove-Item (Join-Path $fakeDir 'mode-drop.txt'), $counter
+                'x' | Set-Content (Join-Path $fakeDir 'mode-denied.txt')
+                [void](Send-FileReal -Exe 'ssh' -Arguments 'host' -InputPath $nullInput -Retries 2)
+                @(Get-Content $counter).Count | Should Be 1
+                Remove-Item (Join-Path $fakeDir 'mode-denied.txt'), $counter
+                $hung = Send-FileReal -Exe 'ssh' -Arguments 'host' -InputPath $nullInput -TimeoutSeconds 2 -Retries 0
+                $hung.Code | Should Be 255
+                $hung.Err | Should Match 'timed out'
+            } finally {
+                $env:PATH = $oldPath
+            }
+        }
     }
 
     Context 'Host system probe' {
@@ -382,7 +423,7 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             }
             $os = Get-SshHostOs -SshArguments '-F x h' -UserProfile 'C:\u'
             $os.Os | Should Be 'Unknown'
-            $os.Failure | Should Be 'host not reachable'
+            $os.Failure | Should Be 'host not reachable (Connection reset by peer)'
         }
     }
 
@@ -1046,9 +1087,10 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             $global:PrincipalRunCalls.Count | Should Be 0
         }
 
-        It 'the wrapper defaults to the profile of the current user and has no other parameter' {
+        It 'the wrapper defaults to the profile of the current user and has no other parameter than -FullInstall' {
             $helperAst = [System.Management.Automation.Language.Parser]::ParseFile($helperPath, [ref]$null, [ref]$null)
-            @($helperAst.ParamBlock.Parameters).Count | Should Be 1
+            @($helperAst.ParamBlock.Parameters).Count | Should Be 2
+            $helperAst.ParamBlock.Parameters[1].Name.VariablePath.UserPath | Should Be 'FullInstall'
             $helperAst.ParamBlock.Parameters[0].Name.VariablePath.UserPath | Should Be 'ProfilePath'
             $helperAst.ParamBlock.Parameters[0].DefaultValue.Extent.Text | Should Be '$env:USERPROFILE'
         }

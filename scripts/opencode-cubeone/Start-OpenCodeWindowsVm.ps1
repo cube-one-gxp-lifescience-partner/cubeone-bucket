@@ -25,6 +25,7 @@
     Changelog: 10.11.2026 - Support Linux VMs next to Windows VMs.
     Changelog: 10.11.2026 - Show instructions and pause at the end for Start menu launches.
     Changelog: 13.11.2026 - Read the service port from the VM; Linux VMs use a port per user.
+    Changelog: 26.11.2026 - Retry once after a dropped connection and show the VM message on failure.
 #>
 [CmdletBinding()]
 param(
@@ -75,37 +76,60 @@ try {
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
 
-    Write-Host "Verbinde mit $sshTarget ($remoteOs) ..."
-    $sshProcess = New-Object System.Diagnostics.Process
-    $sshProcess.StartInfo = $startInfo
-    [void]$sshProcess.Start()
-    $processStarted = $true
-    # Drain diagnostics privately so a full stderr pipe cannot block the connection.
-    $diagnostics = $sshProcess.StandardError.ReadToEndAsync()
-    $deadline = [DateTime]::UtcNow.AddSeconds(90)
-    $ready = $false
     $pairPattern = '^OPENCODE_PAIR=(http://127\.0\.0\.1:' + $LocalPort + '/auth/connect/[A-Za-z0-9_-]+)$'
-    $readLine = $sshProcess.StandardOutput.ReadLineAsync()
-    while ([DateTime]::UtcNow -lt $deadline) {
-        if (-not $readLine.Wait(1000)) { continue }
-        $line = $readLine.Result
-        if ($null -eq $line) { break }
-        if ($CheckOnly -and $line -match '^OPENCODE_READY=([0-9][0-9A-Za-z.+-]*)$') {
-            $remoteVersion = $Matches[1]
-            $ready = $true
-            break
-        }
-        if (-not $CheckOnly -and $line -match $pairPattern) {
-            $pairingLink = $Matches[1]
-            $ready = $true
-            break
-        }
+    $ready = $false
+    $failureDetail = ''
+    # A dropped connection is tried once more; a VM that answers but is not ready is not.
+    for ($attempt = 1; $attempt -le 2 -and -not $ready; $attempt++) {
+        Write-Host "Verbinde mit $sshTarget ($remoteOs) ..."
+        $sshProcess = New-Object System.Diagnostics.Process
+        $sshProcess.StartInfo = $startInfo
+        [void]$sshProcess.Start()
+        $processStarted = $true
+        # Drain diagnostics privately so a full stderr pipe cannot block the connection.
+        $diagnostics = $sshProcess.StandardError.ReadToEndAsync()
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
         $readLine = $sshProcess.StandardOutput.ReadLineAsync()
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if (-not $readLine.Wait(1000)) { continue }
+            $line = $readLine.Result
+            if ($null -eq $line) { break }
+            if ($CheckOnly -and $line -match '^OPENCODE_READY=([0-9][0-9A-Za-z.+-]*)$') {
+                $remoteVersion = $Matches[1]
+                $ready = $true
+                break
+            }
+            if (-not $CheckOnly -and $line -match $pairPattern) {
+                $pairingLink = $Matches[1]
+                $ready = $true
+                break
+            }
+            $readLine = $sshProcess.StandardOutput.ReadLineAsync()
+        }
+        if ($ready) { break }
+
+        $dropped = $sshProcess.WaitForExit(3000) -and $sshProcess.ExitCode -eq 255
+        if ($diagnostics.Wait(2000)) {
+            $lastLine = @($diagnostics.Result -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 1)
+            if ($lastLine.Count -eq 1) {
+                $failureDetail = ($lastLine[0] -replace '[^\x20-\x7E]', '').Trim()
+                if ($failureDetail.Length -gt 200) { $failureDetail = $failureDetail.Substring(0, 200) }
+            }
+        }
+        if ($attempt -lt 2 -and $dropped) {
+            Write-Host "Verbindung abgebrochen ($failureDetail), neuer Versuch ..." -ForegroundColor Yellow
+            $sshProcess.Dispose()
+            $sshProcess = $null
+            $processStarted = $false
+            Start-Sleep -Seconds 3
+            continue
+        }
+        break
     }
     if (-not $ready) {
-        throw "$sshTarget did not become ready. Check that OpenCode is installed there and listens on port $RemotePort (-RemotePort)."
+        $hint = if ($failureDetail) { " VM message: $failureDetail" } else { '' }
+        throw "$sshTarget did not become ready. Check that OpenCode is installed there and listens on port $RemotePort (-RemotePort).$hint"
     }
-
     # The unauthenticated forwarded endpoint must remain password-protected.
     if (-not (Test-TunnelAuthChallenge -Port $LocalPort)) {
         throw 'The forwarded server did not return the expected authentication challenge.'

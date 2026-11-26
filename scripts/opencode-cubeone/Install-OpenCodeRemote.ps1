@@ -379,7 +379,11 @@ function New-LinuxPayload {
 }
 
 function Send-File {
-    param([string]$Exe, [string]$Arguments, [string]$InputPath, [string]$UserProfile)
+    param([string]$Exe, [string]$Arguments, [string]$InputPath, [string]$UserProfile, [int]$TimeoutSeconds = 600, [int]$Retries = 2)
+    # Every call is bounded by TimeoutSeconds: a stuck connection is stopped (with its child ssh.exe) and reported
+    # as code 255 instead of blocking the run. A dropped or timed-out ssh connection (code 255) is tried again up
+    # to Retries times; failed logins and host key errors are never repeated. Every step this function sends is
+    # safe to run again (private staging directory, file copy, idempotent install).
     # Piping $InputPath through .NET's Process.StandardInput corrupts it: that property lazily builds
     # a StreamWriter with AutoFlush=true, and merely touching it flushes a 3-byte UTF-8 BOM to the pipe
     # before any byte we write ourselves lands - breaking the tar.gz transfer (invalid gzip), the
@@ -387,22 +391,41 @@ function Send-File {
     # this way. cmd.exe's own "<" redirection is a raw OS file-handle redirect and never touches that
     # encoder, so route the whole call through it instead of RedirectStandardInput.
     $cmdLine = "$Exe $Arguments < `"$InputPath`""
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = 'cmd.exe'
-    $psi.Arguments = "/d /c `"$cmdLine`""
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    if ($UserProfile) {
-        $psi.Environment['USERPROFILE'] = $UserProfile
-        $psi.Environment['HOME'] = $UserProfile
+    $attempt = 0
+    while ($true) {
+        $attempt++
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'cmd.exe'
+        $psi.Arguments = "/d /c `"$cmdLine`""
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        if ($UserProfile) {
+            $psi.Environment['USERPROFILE'] = $UserProfile
+            $psi.Environment['HOME'] = $UserProfile
+        }
+        $process = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $stdoutRead = $process.StandardOutput.ReadToEndAsync()
+            $stderrRead = $process.StandardError.ReadToEndAsync()
+            if ($process.WaitForExit($TimeoutSeconds * 1000)) {
+                $process.WaitForExit()
+                $result = [pscustomobject]@{ Code = $process.ExitCode; Out = $stdoutRead.GetAwaiter().GetResult(); Err = $stderrRead.GetAwaiter().GetResult() }
+            } else {
+                & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+                [void]$process.WaitForExit(5000)
+                $result = [pscustomobject]@{ Code = 255; Out = ''; Err = "Operation timed out after $TimeoutSeconds s (local limit)" }
+            }
+        } finally {
+            $process.Dispose()
+        }
+        $transient = $Exe -match '^ssh(\.exe)?$' -and $result.Code -eq 255 -and
+            ([string]$result.Err) -match 'timed out|Connection reset|Connection closed|Timeout, server not responding|kex_exchange_identification'
+        if (-not $transient -or $attempt -gt $Retries) { return $result }
+        Write-Host "  Connection problem (attempt $attempt of $($Retries + 1)), trying again in 3 seconds ..." -ForegroundColor Yellow
+        Start-Sleep -Seconds 3
     }
-    $process = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
-    $process.WaitForExit()
-    return [pscustomobject]@{ Code = $process.ExitCode; Out = $stdout; Err = $stderr }
 }
 
 # Failures are reported as one fixed label, never as the raw stderr or stdout of ssh, wsl or the remote
@@ -412,7 +435,7 @@ $failureClasses = @(
     [pscustomobject]@{ Transport = $true; Label = 'host key verification failed'; Pattern = 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED' },
     [pscustomobject]@{ Transport = $true; Label = 'private key file rejected'; Pattern = 'UNPROTECTED PRIVATE KEY|Bad owner or permissions|bad permissions|Load key|invalid format|no such identity' },
     [pscustomobject]@{ Transport = $true; Label = 'authentication failed (public key denied)'; Pattern = 'Permission denied|Too many authentication failures|No supported authentication methods' },
-    [pscustomobject]@{ Transport = $true; Label = 'host not reachable'; Pattern = 'timed out|No route to host|Network is unreachable|Connection refused|Could not resolve hostname|Name or service not known|Connection closed|Connection reset|kex_exchange_identification' },
+    [pscustomobject]@{ Transport = $true; Label = 'host not reachable'; Pattern = 'timed out|No route to host|Network is unreachable|Connection refused|Could not resolve hostname|Name or service not known|Connection closed|Connection reset|Timeout, server not responding|kex_exchange_identification' },
     [pscustomobject]@{ Transport = $false; Label = 'invalid or foreign staging directory'; Pattern = 'invalid or foreign staging directory' },
     [pscustomobject]@{ Transport = $false; Label = 'package transfer incomplete'; Pattern = 'package transfer incomplete' },
     [pscustomobject]@{ Transport = $false; Label = 'key transfer incomplete'; Pattern = 'key transfer incomplete|key file missing|invalid expected key size' },
@@ -453,11 +476,23 @@ function Assert-RemoteRunSucceeded {
     }
 }
 
+function Get-FailureText {
+    # The fixed label, plus for a connection failure the one ssh phrase that names the cause (from a fixed list,
+    # never the raw output), for example: host not reachable (Connection timed out).
+    param($Result)
+    $class = Get-FailureClass -Result $Result
+    if (-not $class.Transport) { return $class.Label }
+    $text = [string]$Result.Err
+    if ($text.Length -gt 8000) { $text = $text.Substring(0, 8000) }
+    $found = [regex]::Match($text, 'Operation timed out|Connection timed out|Connection reset by peer|Connection closed by|Timeout, server not responding|No route to host|Network is unreachable|Connection refused|Could not resolve hostname|kex_exchange_identification')
+    if ($found.Success) { return "$($class.Label) ($($found.Value))" }
+    return $class.Label
+}
+
 function Invoke-Checked {
     param($Result, [string]$Action)
     if ($Result.Code -ne 0) {
-        $class = Get-FailureClass -Result $Result
-        throw "$Action failed (exit $($Result.Code)): $($class.Label)."
+        throw "$Action failed (exit $($Result.Code)): $(Get-FailureText -Result $Result)."
     }
 }
 
@@ -584,7 +619,7 @@ function Get-SshHostOs {
     }
     $class = Get-FailureClass -Result $linux
     if ($class.Transport) {
-        return [pscustomobject]@{ Os = 'Unknown'; Failure = $class.Label; Transport = $true }
+        return [pscustomobject]@{ Os = 'Unknown'; Failure = (Get-FailureText -Result $linux); Transport = $true }
     }
     $windows = Send-File -Exe 'ssh.exe' -Arguments "$SshArguments powershell.exe -NoProfile -NonInteractive -EncodedCommand $windowsProbeEncoded" -InputPath $nullInput -UserProfile $UserProfile
     if ($windows.Code -eq 0 -and $windows.Out.Trim() -eq 'cubeone-os=Win32NT') {
@@ -592,7 +627,7 @@ function Get-SshHostOs {
     }
     $class = Get-FailureClass -Result $windows
     if ($class.Transport) {
-        return [pscustomobject]@{ Os = 'Unknown'; Failure = $class.Label; Transport = $true }
+        return [pscustomobject]@{ Os = 'Unknown'; Failure = (Get-FailureText -Result $windows); Transport = $true }
     }
     return [pscustomobject]@{ Os = 'Unknown'; Failure = 'system is neither Linux nor Windows'; Transport = $false }
 }
@@ -1047,7 +1082,7 @@ Write-Output ("bytes=" + $k.Length + " hklm=" + $hklm)
         $sshTargets = @(Get-SshHosts -ConfigPath $sshConfig)
         if ($OnlyHost) { $sshTargets = @($sshTargets | Where-Object { $_ -eq $OnlyHost }) }
         foreach ($sshHost in $sshTargets) {
-            $sshArgs = "-F `"$sshConfig`" -o BatchMode=yes -o ConnectTimeout=12 $sshHost"
+            $sshArgs = "-F `"$sshConfig`" -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=12 $sshHost"
             $target = New-RemoteTarget -Kind 'ssh' -Name $sshHost -SshArguments $sshArgs -UserProfile $ProfilePath
             try {
                 # The probes read no stdin: the key is not sent to a host before its system is known. A failed
@@ -1193,9 +1228,10 @@ try {
     $sshTargets = @(Get-SshHosts -ConfigPath $sshConfig)
     if ($OnlyHost) { $sshTargets = @($sshTargets | Where-Object { $_ -eq $OnlyHost }) }
     foreach ($sshHost in $sshTargets) {
-        $sshArgs = "-F `"$sshConfig`" -o BatchMode=yes -o ConnectTimeout=12 $sshHost"
+        $sshArgs = "-F `"$sshConfig`" -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=12 $sshHost"
         $target = New-RemoteTarget -Kind 'ssh' -Name $sshHost -SshArguments $sshArgs -UserProfile $ProfilePath
         try {
+            Write-Host "SSH ${sshHost}: connecting ..."
             # The probes read no stdin, so the package and the key never go to a host that is not known to be Linux.
             $hostOs = Get-SshHostOs -SshArguments $sshArgs -UserProfile $ProfilePath
             if ($hostOs.Os -eq 'Windows') {
@@ -1210,6 +1246,7 @@ try {
             }
             # The desktop app runs the remote server as a plain `ssh host opencode ...`, so the CLI has
             # to exist on the default, non-interactive PATH before anything else here helps.
+            Write-Host "SSH ${sshHost}: checking the opencode CLI ..."
             $cli = Send-File -Exe 'ssh.exe' -Arguments "$sshArgs bash -s" -InputPath $cliInstallFile -UserProfile $ProfilePath
             Invoke-Checked $cli "opencode CLI on SSH $sshHost"
             Write-Host "SSH ${sshHost}: $($cli.Out.Trim())" -ForegroundColor Green
@@ -1218,6 +1255,7 @@ try {
             Write-Host "SSH ${sshHost}: $($person.Out.Trim())" -ForegroundColor Green
             # Send-RemoteStageFile quotes the remote command so cmd.exe (Send-File's local redirection shell)
             # leaves the ">" for the remote shell instead of redirecting ssh's own stdout into a local file.
+            Write-Host "SSH ${sshHost}: copying and installing the package ..."
             $recv = Invoke-StagedScript -Target $target -StageScriptPath $stageFile -Files $installFiles `
                 -ScriptPath $scriptFile -LeadingArguments @('-') -TrailingArguments @($keyBytes, $tgzBytes)
             Invoke-Checked $recv "Install on SSH $sshHost"
