@@ -118,7 +118,7 @@ const DisabledSync = {
   id: "cubeone-vorgaben.disabled",
   methods: {
     replace: {
-      input: { type: "array", items: { type: "string", pattern: "^[a-z0-9-]{1,80}$" } },
+      input: { type: "array", items: { type: "string" } },
       output: {
         type: "object",
         properties: { committed: { const: true }, profileFailures: { type: "integer", minimum: 0 } },

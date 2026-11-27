@@ -9,7 +9,8 @@ exports.DisabledSync = {
   id: "cubeone-vorgaben.disabled",
   methods: {
     replace: {
-      input: { type: "array", items: { type: "string", pattern: "^[a-z0-9-]{1,80}$" } },
+      // No `pattern`: OpenCode 2.4 rejects it (rpc.invalid_input); ids are validated in replaceDisabled.
+      input: { type: "array", items: { type: "string" } },
       output: {
         type: "object",
         properties: { committed: { const: true }, profileFailures: { type: "integer", minimum: 0 } },

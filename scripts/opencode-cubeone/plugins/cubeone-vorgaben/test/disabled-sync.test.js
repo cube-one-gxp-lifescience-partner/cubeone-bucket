@@ -9,6 +9,10 @@ import plugin from "../server.js"
 
 const { DisabledSync, replaceDisabled } = createRequire(import.meta.url)("../disabled-sync.cjs")
 
+test("RPC contract avoids JSON schema patterns, which OpenCode 2.4 rejects as rpc.invalid_input", () => {
+  assert.doesNotMatch(JSON.stringify(DisabledSync), /"pattern"/)
+})
+
 test("server RPC writes its configured file and preserves profile propagation", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "vorgaben-sync-"))
   try {
