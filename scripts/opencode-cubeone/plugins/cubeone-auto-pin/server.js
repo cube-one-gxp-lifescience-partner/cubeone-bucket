@@ -1,4 +1,4 @@
-import { AUTO_MODEL, AUTO_PROVIDER, pinRequest, readRoutedModel } from "./pin.js"
+import { AUTO_MODEL, AUTO_PROVIDER, readRoutedModel, secureRequest } from "./pin.js"
 
 const KEY = "pin/"
 const PINNED_KINDS = new Set(["primary", "compaction"])
@@ -26,14 +26,11 @@ export default {
     await ctx.session.hook(
       "http.request",
       async (event) => {
-        if (event.model?.id !== AUTO_MODEL || !PINNED_KINDS.has(event.kind)) return
-        const slug = await pinFor(event.sessionID)
-        if (!slug) return
-        try {
-          event.request = await pinRequest(event.request, slug)
-        } catch {
-          console.warn("cubeone-auto-pin: request left to the auto router")
-        }
+        if (event.model?.providerID !== AUTO_PROVIDER || event.model.id !== AUTO_MODEL) return
+        // Every request of the auto model, first one and titles included, goes out with the EU filter only.
+        // A PolicyError is not caught: OpenCode then fails the request instead of sending it.
+        const slug = PINNED_KINDS.has(event.kind) ? await pinFor(event.sessionID) : undefined
+        event.request = await secureRequest(event.request, slug)
       },
       { providerID: AUTO_PROVIDER },
     )

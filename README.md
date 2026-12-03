@@ -45,11 +45,11 @@ wiki page.
 
 `bucket/opencode-desktop.json` installs only the OpenCode Desktop app and CLI from opencode.ai (version in the manifest).
 `bucket/opencode-cubeone.json` depends on `opencode-desktop` and independently versions the cube one configuration
-(version 1.1.27) from `files/opencode-cubeone-1.1.27.zip`. The ZIP root contains the installer, `managed`, `user`
+(version 1.1.28) from `files/opencode-cubeone-1.1.28.zip`. The ZIP root contains the installer, `managed`, `user`
 and `plugins`, without a `cubeone` subdirectory. Existing installer sync functions are reused.
 Published zips are immutable: every change of the scripts, rules, plugins or configuration needs a new version.
 
-ZIP 1.1.27 is built from source commit `a311228` and its SHA-256 is recorded in the configuration manifest.
+ZIP 1.1.28 adds native-request enforcement of the EU/ZDR inference restrictions to the existing Auto Pin plugin. Its SHA-256 is recorded in the configuration manifest; unchanged production dependencies are retained.
 The strict installer checks the actual managed file list and contents before confirming success.
 Desktop updates neither run that installer nor change machine or personal configuration.
 
@@ -303,14 +303,21 @@ The role prompts and permissions did not change. If Auto (ZDR, EU) cannot be bui
 router or every EU image/PDF model is missing from the catalog, `Update-OpenCodeModels.ps1` stops and writes no
 file. It does not fall back to another model, to SALE or to a non-EU endpoint.
 
-The plugin `cubeone-auto-pin` keeps the router from switching models inside one session. Mixing providers in one
-history makes OpenRouter reject the request ("encrypted reasoning ... from multiple providers"). The first model
-the router reports in the answer of a session is stored per session; every later request of that session is sent
-to this model instead of the router. The pin applies to the chat and to compaction, not to titles. It is only
-applied when the model is on the allow-list of that very request, so the allow-list (SALE narrowing included) still
-decides, and the provider block with ZDR and the EU endpoints stays untouched. A new session routes freely again.
-The hooks are the same V2 `http.request`/`http.response` hooks as in `cubeone-sale`; the unit tests use fake events,
-a live OpenRouter request was not part of the tests.
+The plugin `cubeone-auto-pin` enforces the regional EU inference restrictions at the native V2 HTTP request
+boundary, including the first Auto request. It does not move the original Auto router to the regional host:
+`openrouter/auto` is only available on the global host, which the workspace/key guardrail must allow. A bare
+`azure` endpoint or a US deployment is not an EU endpoint. ZDR, denied data collection and disabled provider
+fallbacks remain mandatory. A missing or overridden provider block must not silently permit US inference.
+
+The first model the router reports is stored per session, and later chat/compaction requests use that model
+when it is still on the request's allowed model list. EU enforcement must not depend on a pin already existing.
+A new session can choose a different model, but cannot widen the EU restriction. Only the `openrouter-zdr`
+provider is in scope; the separate SALE provider is unchanged. Local native Request/hook tests check the wire
+policy. One small real Auto request on 2026-12-03 selected GPT-6.1 Terra on Azure, returned six output tokens and
+cost USD 0.000048. The generation API and account logs confirm Azure but expose no deployment-region proof for
+this generation. `data_region: global` identifies OpenRouter's processing region, not Azure's inference location.
+An EU label in the account is therefore **not verified**. The regional policy is enforced in the request, not
+proved from the response. No additional trace forwarding or I/O logging was enabled.
 
 Web search and dictation are separate: native search stays on its pinned Luna model at the `azure/eu` endpoint and
 dictation on Voxtral. Neither depends on the model of `researcher`. The Zero Data Retention and EU guarantees above

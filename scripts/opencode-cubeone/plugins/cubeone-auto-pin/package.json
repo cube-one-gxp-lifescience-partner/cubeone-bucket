@@ -1,7 +1,7 @@
 {
   "name": "cubeone-auto-pin",
-  "version": "1.0.0",
-  "description": "cube one OpenCode plugin: keeps the model the auto router picked first for the rest of the session",
+  "version": "1.0.1",
+  "description": "cube one OpenCode plugin: sends every auto router request with the EU ZDR provider filter and keeps the model the router picked first for the rest of the session",
   "private": true,
   "type": "module",
   "exports": {

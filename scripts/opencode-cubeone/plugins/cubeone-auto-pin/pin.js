@@ -68,19 +68,77 @@ export function pinRequestBody(body, slug) {
   return true
 }
 
+/** OpenRouter endpoint tags in the EU. Matched exactly: a bare "azure" or a global tag is never eligible. */
+export const EU_ENDPOINTS = Object.freeze([
+  "amazon-bedrock/eu-west-1",
+  "azure/eu",
+  "google-vertex/europe",
+  "mistral/eu",
+  "mistral/nvfp4/eu",
+])
+
+const HOSTS = new Set(["openrouter.ai", "eu.openrouter.ai"])
+const PATHS = new Set(["/api/v1/chat/completions", "/api/v1/responses"])
+
+export class PolicyError extends Error {
+  constructor(reason) {
+    // The reason is fixed text: no body, URL or header ends up in the message.
+    super(`cubeone-auto-pin: request blocked, EU provider filter not enforceable (${reason})`)
+    this.name = "PolicyError"
+  }
+}
+
+function euSubset(list, field) {
+  if (list === undefined) return undefined
+  if (!Array.isArray(list) || !list.every((entry) => typeof entry === "string")) throw new PolicyError(`provider.${field} malformed`)
+  const subset = list.filter((entry) => EU_ENDPOINTS.includes(entry))
+  if (subset.length === 0) throw new PolicyError(`provider.${field} has no EU endpoint`)
+  return [...new Set(subset)]
+}
+
 /**
- * Returns a copy of `request` pinned to `slug`, or `request` itself when it is no auto-router chat request.
- * A body that cannot be read is sent unchanged: the pin only narrows routing, it never blocks a request.
+ * Restricts the request body (edited in place) to EU endpoints with zero data retention and no fallbacks.
+ * A stricter `only` or `order` of the caller is kept as an EU subset in its order, never broadened.
+ * Other provider fields (sort, max_price, ignore, ...) stay. Throws a PolicyError when it cannot.
  */
-export async function pinRequest(request, slug) {
-  if (!request || request.method !== "POST" || !request.body) return request
+export function enforceEuProvider(body) {
+  if (!isRecord(body)) throw new PolicyError("body is no JSON object")
+  if (body.provider !== undefined && !isRecord(body.provider)) throw new PolicyError("provider malformed")
+  const provider = { ...body.provider }
+  provider.only = euSubset(provider.only, "only") ?? [...EU_ENDPOINTS]
+  const order = euSubset(provider.order, "order")
+  if (order === undefined) delete provider.order
+  else provider.order = order.filter((entry) => provider.only.includes(entry))
+  if (provider.order?.length === 0) throw new PolicyError("provider.order outside provider.only")
+  provider.zdr = true
+  provider.data_collection = "deny"
+  provider.allow_fallbacks = false
+  body.provider = provider
+  return body
+}
+
+/**
+ * Returns a new request for the auto model: EU provider filter enforced and, with `slug`, pinned to that model.
+ * Always a new Request, since OpenCode sends the original body when the hook keeps the same request object.
+ * Throws a PolicyError for an unexpected method, URL or body: such a request must not be sent at all.
+ */
+export async function secureRequest(request, slug) {
+  if (typeof request?.clone !== "function" || request.method !== "POST" || !request.body) throw new PolicyError("no chat POST")
+  let url
+  try {
+    url = new URL(request.url)
+  } catch {
+    throw new PolicyError("unexpected URL")
+  }
+  if (url.protocol !== "https:" || !HOSTS.has(url.hostname) || !PATHS.has(url.pathname)) throw new PolicyError("unexpected URL")
   let body
   try {
     body = JSON.parse(await request.clone().text())
   } catch {
-    return request
+    throw new PolicyError("body is no JSON")
   }
-  if (!pinRequestBody(body, slug)) return request
+  enforceEuProvider(body)
+  if (slug) pinRequestBody(body, slug)
   const headers = new Headers(request.headers)
   headers.delete("content-length")
   return new Request(request, { body: JSON.stringify(body), headers })
