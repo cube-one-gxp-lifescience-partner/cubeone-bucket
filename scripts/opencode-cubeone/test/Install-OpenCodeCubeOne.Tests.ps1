@@ -798,6 +798,8 @@ function New-SyntheticPackage {
         'plugins\cubeone-dcp-view\server.js', 'plugins\cubeone-dcp-view\display.js',
         'plugins\cubeone-sale\server.js', 'plugins\cubeone-sale\sale.js',
         'plugins\cubeone-auto-pin\server.js', 'plugins\cubeone-auto-pin\pin.js',
+        'plugins\cubeone-router\package.json', 'plugins\cubeone-router\server.js', 'plugins\cubeone-router\router.js',
+        'plugins\cubeone-router\rpc.js', 'plugins\cubeone-router\principal.js', 'plugins\cubeone-router\gui-experimental.cjs',
         'user\opencode.jsonc', 'user\opencode-mem.jsonc', 'user\vorgaben\a.md', 'user\rules\optional\a.md',
         'Set-OpenCodePrincipal.ps1')
     foreach ($item in $required) {
@@ -813,7 +815,7 @@ function New-WholeRunScript {
     # The installer with the outside-facing functions replaced by recorders. Everything else is the real text.
     $stubs = @{
         'Get-OpenRouterApiKey'         = 'function Get-OpenRouterApiKey { param([string]$Name) [void]$global:WholeRunCalls.Add("Get-OpenRouterApiKey:$Name"); return "" }'
-        'Install-ManagedConfiguration' = 'function Install-ManagedConfiguration { param($Staging, $Target) [void]$global:WholeRunCalls.Add("Install-ManagedConfiguration") }'
+        'Install-ManagedConfiguration' = 'function Install-ManagedConfiguration { param($Staging, $Target) [void]$global:WholeRunCalls.Add("Install-ManagedConfiguration"); if ($global:WholeRunStaging) { Copy-Item -LiteralPath $Staging -Destination $global:WholeRunStaging -Recurse } }'
         'Install-UserConfiguration'    = 'function Install-UserConfiguration { param($Source, $ProfilePath) [void]$global:WholeRunCalls.Add("Install-UserConfiguration") }'
         'Resolve-TargetProfilePath'    = 'function Resolve-TargetProfilePath { return "C:\Users\Anna" }'
         'Get-CurrentIdentitySid'       = 'function Get-CurrentIdentitySid { [void]$global:WholeRunCalls.Add("Get-CurrentIdentitySid"); return $global:WholeRunSid }'
@@ -921,6 +923,34 @@ foreach ($identity in @(@('SYSTEM', 'S-1-5-18'), @('another account', $sidUserB)
         Assert-True ($run.Output.Contains("-File `"$(Join-Path $run.Package 'Install-OpenCodeRemote.ps1')`"")) 'exact command missing'
         Assert-True ($run.Output -match 'Nothing was read, connected or sent') 'deferral does not say that nothing happened'
         Assert-Equal (@($run.Calls | Where-Object { $_ -eq 'Install-UserConfiguration' }).Count) 1 'user configuration missing'
+    }
+}
+
+Invoke-Case 'router plugin: all runtime files are staged without remote setup' {
+    $global:WholeRunStaging = Join-Path (New-TempDir 'router-staging') 'managed'
+    try {
+        $run = Invoke-WholeInstall -CurrentSid $sidUserA
+        Assert-True (-not $run.Ran) 'remote setup ran'
+        foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')) {
+            $source = Join-Path $run.Package "plugins\cubeone-router\$file"
+            $target = Join-Path $global:WholeRunStaging "cubeone\plugins\cubeone-router\$file"
+            Assert-True (Test-Path -LiteralPath $target -PathType Leaf) "router file not staged: $file"
+            Assert-Equal (Get-FileHash -LiteralPath $target).Hash (Get-FileHash -LiteralPath $source).Hash
+        }
+    } finally {
+        $global:WholeRunStaging = $null
+    }
+}
+
+Invoke-Case 'router plugin: missing runtime files fail before managed or personal installation' {
+    foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')) {
+        $package = New-SyntheticPackage
+        Remove-Item -LiteralPath (Join-Path $package "plugins\cubeone-router\$file")
+        $global:WholeRunCalls = New-Object System.Collections.ArrayList
+        $failed = ''
+        try { & $script:ModifiedInstaller -SourceDir $package 3>$null 6>$null | Out-Null } catch { $failed = $_.Exception.Message }
+        Assert-True ($failed.Contains("Package is incomplete, missing plugins\cubeone-router\$file")) "missing file not reported: $file"
+        Assert-Equal $global:WholeRunCalls.Count 0 'installation started despite incomplete package'
     }
 }
 

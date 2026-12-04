@@ -1,0 +1,104 @@
+<#
+.SYNOPSIS
+    Tests router packaging against the released 1.1.28 package without creating a ZIP or contacting a host.
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$sourceRoot = Split-Path -Parent $PSScriptRoot
+$repoRoot = Split-Path -Parent (Split-Path -Parent $sourceRoot)
+$archive = Join-Path $repoRoot 'files\opencode-cubeone-1.1.28.zip'
+$temp = Join-Path ([System.IO.Path]::GetTempPath()) ('router-package-test-' + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path $temp 'scripts\opencode-cubeone'
+$capture = Join-Path $temp 'captured'
+$linux = Join-Path $temp 'linux'
+$routerFiles = @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')
+
+try {
+    New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $fixture)
+    foreach ($name in @('Build-OpenCodeCubeOne.ps1', 'Install-OpenCodeCubeOne.ps1', 'Install-OpenCodeRemote.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $sourceRoot $name) -Destination $fixture -Force
+    }
+    $router = Join-Path $fixture 'plugins\cubeone-router'
+    New-Item -ItemType Directory -Path (Join-Path $router 'test') -Force | Out-Null
+    foreach ($file in $routerFiles) {
+        [System.IO.File]::WriteAllText((Join-Path $router $file), "fixture $file")
+    }
+    [System.IO.File]::WriteAllText((Join-Path $router 'test\not-shipped.js'), 'test only')
+
+    # Intercept the archive operation and hash: the actual builder stages its files, but writes no ZIP.
+    function Compress-Archive {
+        param([string]$Path, [string]$DestinationPath)
+        New-Item -ItemType Directory -Path $capture -Force | Out-Null
+        Copy-Item -Path $Path -Destination $capture -Recurse -Force
+    }
+    function Get-FileHash {
+        param([string]$LiteralPath, [string]$Algorithm)
+        if ($LiteralPath -like '*opencode-cubeone-fixture.zip') { return [pscustomobject]@{ Hash = 'fixture' } }
+        Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath -Algorithm $Algorithm
+    }
+    foreach ($file in $routerFiles) {
+        $path = Join-Path $router $file
+        Remove-Item -LiteralPath $path
+        $failure = ''
+        try { & (Join-Path $fixture 'Build-OpenCodeCubeOne.ps1') -Version 'fixture' } catch { $failure = $_.Exception.Message }
+        if (-not $failure.Contains('Router plugin is incomplete, missing')) { throw "Builder accepted missing $file" }
+        if (Test-Path -LiteralPath $capture) { throw "Builder staged an incomplete router: $file" }
+        [System.IO.File]::WriteAllText($path, "fixture $file")
+    }
+    Write-Output 'PASS builder rejects each missing router runtime file before packaging'
+    & (Join-Path $fixture 'Build-OpenCodeCubeOne.ps1') -Version 'fixture'
+
+    # Every original archive entry must survive unchanged, apart from the two deliberately updated installers.
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        $expected = 0
+        foreach ($entry in $zip.Entries) {
+            if (-not $entry.Name) { continue }
+            $relative = $entry.FullName.Replace('/', '\')
+            $built = Join-Path $capture $relative
+            if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Missing baseline file: $relative" }
+            if ($relative -notin @('Install-OpenCodeCubeOne.ps1', 'Install-OpenCodeRemote.ps1')) {
+                $original = Join-Path $fixture $relative
+                $a = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
+                $b = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash
+                if ($a -ne $b) { throw "Baseline file changed: $relative" }
+            }
+            $expected++
+        }
+        $count = @(Get-ChildItem -LiteralPath $capture -Recurse -File -Force).Count
+        if ($count -ne ($expected + $routerFiles.Count)) { throw "Unexpected staged file count: $count" }
+    } finally {
+        $zip.Dispose()
+    }
+    foreach ($file in $routerFiles) {
+        $built = Join-Path $capture "plugins\cubeone-router\$file"
+        if ([System.IO.File]::ReadAllText($built) -ne "fixture $file") { throw "Router file missing or changed: $file" }
+    }
+    if (Test-Path -LiteralPath (Join-Path $capture 'plugins\cubeone-router\test')) { throw 'Router tests were packaged' }
+    Write-Output "PASS builder preserves all $expected baseline files and packs the router runtime"
+
+    # Load only the two payload-building functions; no SSH, WSL, registry or remote script is executed.
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+        (Join-Path $sourceRoot 'Install-OpenCodeRemote.ps1'), [ref]$null, [ref]$null)
+    foreach ($name in @('Copy-PluginPayload', 'New-LinuxPayload')) {
+        $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+        if (-not $definition) { throw "Missing function: $name" }
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    New-Item -ItemType Directory -Path $linux -Force | Out-Null
+    New-LinuxPayload -Source $capture -Destination $linux
+    foreach ($file in $routerFiles) {
+        $actual = Join-Path $linux "cubeone\plugins\cubeone-router\$file"
+        if ([System.IO.File]::ReadAllText($actual) -ne "fixture $file") { throw "Linux router payload missing: $file" }
+    }
+    foreach ($path in @('cubeone\plugins\cubeone-auto-pin\server.js', 'cubeone\plugins\cubeone-ssh-hosts\gui-experimental.cjs', 'skills\design-patterns\SKILL.md')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $linux $path) -PathType Leaf)) { throw "Linux baseline missing: $path" }
+    }
+    Write-Output 'PASS opt-in Linux payload carries router and baseline plugins and skills'
+} finally {
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
