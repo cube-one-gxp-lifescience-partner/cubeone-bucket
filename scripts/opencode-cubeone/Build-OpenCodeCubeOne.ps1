@@ -26,6 +26,13 @@ if (Test-Path -LiteralPath $out) {
     throw "$out already exists. Published packages are immutable, pick a new version."
 }
 
+foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')) {
+    $path = Join-Path $root "plugins\cubeone-router\$file"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Router plugin is incomplete, missing $path"
+    }
+}
+
 $staging = Join-Path ([System.IO.Path]::GetTempPath()) ('opencode-cubeone-build-' + [guid]::NewGuid().ToString('N'))
 try {
     New-Item -ItemType Directory -Path $staging -Force | Out-Null
@@ -50,7 +57,7 @@ try {
         }
     }
     Copy-Item -LiteralPath $ptySource -Destination (Join-Path $staging 'plugins\cubeone-pty') -Recurse
-    foreach ($name in @('cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-dcp-view', 'cubeone-sale', 'cubeone-auto-pin')) {
+    foreach ($name in @('cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-dcp-view', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
         $target = Join-Path $staging "plugins\$name"
         New-Item -ItemType Directory -Path $target -Force | Out-Null
         Get-ChildItem -LiteralPath (Join-Path $root "plugins\$name") -File | Copy-Item -Destination $target
