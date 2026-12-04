@@ -5,7 +5,7 @@
 ## Erledigt
 
 - Die Paketbasis 1.1.28 wurde mit dem vorhandenen Builder und den Installern untersucht. Das ausgelieferte ZIP und der Manifest-Hash stimmten überein.
-- In einer isolierten Worktree wurden Builder, Windows-Installer und optionaler Remote-Installer um die vorgesehene Aufnahme von `cubeone-router` ergänzt; bestehendes Auto-Pinning und die übrige Paketbasis sollen erhalten bleiben. Installer-Tests meldeten 64 bestandene Tests, weitere Node-Tests 30. Ein umfassender Pakettest war beim Stopp nicht abgeschlossen.
+- In einer isolierten Worktree wurden Builder, Windows-Installer und optionaler Remote-Installer um die vorgesehene Aufnahme von `cubeone-router` ergänzt; bestehendes Auto-Pinning und die übrige Paketbasis sollen erhalten bleiben. Installer-Tests meldeten 64 bestandene Tests, weitere Node-Tests 30. Ein beim Stopp bereits laufender Pakettest bestand anschließend: Er prüfte den Erhalt aller 4.151 Dateien der 1.1.28-Baseline und die Router-Dateien im optionalen Linux-Payload; die ZIP-Erstellung war dabei abgefangen.
 - Keine Manifestversion wurde geändert und kein neues ZIP erstellt. Das veröffentlichte Paket und die Installation wurden nicht verändert.
 
 ## Offen vor einem Release
