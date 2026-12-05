@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRouter } from '../router.js';
+import { createPlugin } from '../server.js';
+import { parsePrincipal } from '../principal.js';
+
+const id = 'synthetic_principal_123456789';
+const chat = 'https://router.cubeone.de/v1/chat/completions';
+const router = () => createRouter({ baseURL: 'https://router.cubeone.de', fetch: async () => new Response('{"pin":null}'), token: () => 'fake-key', subject: async () => id });
+const req = (body) => new Request(chat, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const body = { model: 'cubeone/auto-eu', messages: [], stream: true };
+const bytes = (text) => new TextEncoder().encode(text);
+const response = (text) => {
+  const result = new Response(text, { headers: { 'content-type': 'text/event-stream' } });
+  Object.defineProperty(result, 'url', { value: chat });
+  return result;
+};
+
+test('principal is exact, ambiguous and unsupported SSH features fail closed', () => {
+  assert.equal(parsePrincipal(`Host test\n  SetEnv CUBEONE_PRINCIPAL=${id}\n`), id);
+  for (const text of ['', `SetEnv CUBEONE_PRINCIPAL=${id}\nSetEnv CUBEONE_PRINCIPAL=${id}`, `Include other\nSetEnv CUBEONE_PRINCIPAL=${id}`, `Match all\nSetEnv CUBEONE_PRINCIPAL=${id}`, 'SetEnv CUBEONE_PRINCIPAL=${other}', 'SetEnv CUBEONE_PRINCIPAL=bad']) {
+    assert.throws(() => parsePrincipal(text));
+  }
+});
+
+test('all request kinds are isolated correctly and unsupported fields are removed', async () => {
+  const instance = router();
+  for (const kind of ['primary', 'compaction', 'generate', 'title']) {
+    const result = await instance.prepare('ses_123', req({ ...body, provider: 'bad', models: ['bad'], store: false, max_tokens: 999999 }), kind);
+    const sent = await result.json();
+    assert.equal(result.headers.get('x-cubeone-subject'), id);
+    assert.equal(result.headers.get('authorization'), 'Bearer fake-key');
+    assert.equal(result.headers.get('x-cubeone-conversation'), kind === 'title' ? 'title_ses_123' : 'ses_123');
+    assert.equal(sent.max_tokens, 65536);
+    assert.equal(sent.provider, undefined);
+    assert.equal(sent.models, undefined);
+    assert.equal(sent.store, undefined);
+  }
+});
+
+test('stream tools and finish are not exposed before a complete DONE event', async () => {
+  const instance = router();
+  let controller;
+  const stream = new ReadableStream({ start(value) { controller = value; } });
+  const raw = response(stream);
+  const guarded = instance.wrap('ses_123', raw, () => {});
+  const reader = guarded.body.getReader();
+  const pending = reader.read();
+  let complete = false;
+  pending.then(() => { complete = true; });
+  controller.enqueue(bytes('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"test","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(complete, false);
+  controller.enqueue(bytes('data: [DO'));
+  controller.enqueue(bytes('NE]\n\n'));
+  controller.close();
+  const first = await pending;
+  assert.equal(first.done, false);
+  const text = new TextDecoder().decode(first.value);
+  assert.match(text, /tool_calls/);
+  assert.match(text, /\[DONE\]/);
+});
+
+test('EOF after finish_reason without DONE fails without emitting tool bytes', async () => {
+  const instance = router();
+  const guarded = instance.wrap('ses_123', response('data: {"choices":[{"delta":{"tool_calls":[]},"finish_reason":"tool_calls"}]}\n\n'), () => {});
+  await assert.rejects(() => guarded.text());
+});
+
+test('error frames and incomplete or invalid finish reasons never complete a stream', async () => {
+  const instance = router();
+  const finish = 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n';
+  const done = 'data: [DONE]\n\n';
+  const invalid = [
+    done,
+    `data: {"error":{"message":"synthetic-secret"}}\n\n${done}`,
+    `data: {"error":{"message":"synthetic-secret"}}\r\r${finish}${done}`,
+    `event: error\n\n${finish}${done}`,
+    `event: error\ndata: {"message":"synthetic-secret"}\n\n${finish}${done}`,
+    `data: {"choices":[{"finish_reason":null}]}\n\n${done}`,
+    `data: {"choices":[{"finish_reason":"network_error"}]}\n\n${done}`,
+    `data: {"choices":[{"finish_reason":"content_filter"}]}\n\n${done}`,
+    `data: {"choices":[{"finish_reason":"bogus"}]}\n\n${done}`,
+    `data: not-json\n\n${finish}${done}`,
+    `${finish}data: {"error":{"message":"synthetic-secret"}}\n\n${done}`,
+    `${finish}${done}data: {"error":{"message":"synthetic-secret"}}\n\n`,
+    `${finish}${finish}${finish}${done}`,
+    `data: {"choices":[{"index":1,"finish_reason":"stop"}]}\n\n${done}`,
+    `data: {"choices":[{"delta":42,"finish_reason":"stop"}]}\n\n${done}`,
+    `data: {"choices":[{"delta":{"tool_calls":"bad"},"finish_reason":"tool_calls"}]}\n\n${done}`,
+  ];
+  for (const input of invalid) {
+    let completed = false;
+    let failed = false;
+    const guarded = instance.wrap('ses_123', response(input),
+      () => { completed = true; }, () => { failed = true; });
+    await assert.rejects(guarded.text(), { message: 'Router stream incomplete' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(completed, false);
+    assert.equal(failed, true);
+  }
+});
+
+test('native-invalid SSE payloads cannot confirm a pin',
+  { todo: 'Requires native consumer validation before pin confirmation' }, async () => {
+    const input = [
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":"bad"}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    const guarded = router().wrap('ses_123', response(input), () => {});
+    await assert.rejects(guarded.text());
+  });
+
+test('fragmented UTF-8 and SSE lines retain their data through a valid finish and DONE', async () => {
+  const instance = router();
+  const text = [
+    ': keepalive\r\n\r\n',
+    'data: {"choices":[{"index":0,"delta":{"content":"Grüße"},"finish_reason":null}]}\r\n\r\n',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\r\n\r\n',
+    'data: {"choices":[],"usage":{"total_tokens":1}}\r\n\r\n',
+    'data: [DONE]\r\n\r\n',
+  ].join('');
+  const encoded = bytes(text);
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const byte of encoded) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  });
+  let completed = false;
+  const guarded = instance.wrap('ses_123', response(stream), () => { completed = true; });
+  const output = await guarded.text();
+  assert.equal(output, text.replace(': keepalive\r\n\r\n', '').replaceAll('\r\n', '\n'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(completed, true);
+});
+
+test('retry policy vetoes 422 and 503 for the router', async () => {
+  const hooks = {};
+  const ctx = { options: {}, location: { directory: '/fake' }, provider: { transform: async (cb) => cb({ update: () => {} }) }, session: { hook: async (name, cb) => { hooks[name] = cb; }, get: async () => ({ id: 'ses_123', location: { directory: '/fake' } }) }, rpc: { register: async () => ({ events: { emit: async () => {} } }) } };
+  await createPlugin({ fetch: async () => new Response('{}'), token: () => 'fake-key', subject: async () => id }).setup(ctx);
+  for (const status of [422, 503]) {
+    const event = { model: { providerID: 'cubeone-router', id: 'cubeone/auto-eu' }, error: { status }, decision: { retry: true, delay: 0 } };
+    await hooks.retry(event);
+    assert.deepEqual(event.decision, { retry: false });
+  }
+});

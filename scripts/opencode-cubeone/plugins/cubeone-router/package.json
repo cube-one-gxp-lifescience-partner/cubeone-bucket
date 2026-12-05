@@ -1,0 +1,18 @@
+{
+  "name": "cubeone-router",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./server.js"
+  },
+  "files": [
+    "server.js",
+    "router.js",
+    "principal.js"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node --check server.js && node --check router.js && node --check rpc.js && node --check gui-experimental.cjs"
+  }
+}
