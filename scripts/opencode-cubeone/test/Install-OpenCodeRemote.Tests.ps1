@@ -15,6 +15,8 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
     $haveSsh = [bool](Get-Command -Name 'ssh.exe' -CommandType Application -ErrorAction SilentlyContinue)
 
     BeforeAll {
+        # Explicitly import the host's Utility module instead of relying on command auto-loading.
+        Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
         $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Install-OpenCodeRemote.ps1'
         $sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ('remote-key-test-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
@@ -174,6 +176,16 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
     }
 
     Context 'Source file' {
+        It 'hashes sandbox files with SHA-256 in the test scope' {
+            $path = Join-Path $sandbox 'hash-test.txt'
+            [System.IO.File]::WriteAllText($path, 'abc', $utf8)
+            $expected = 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'
+            Get-FileSha $path | Should -Be $expected
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash | Should -Be $expected
+            [System.IO.File]::WriteAllText($path, 'abcd', $utf8)
+            Get-FileSha $path | Should -Not -Be $expected
+        }
+
         It 'parses without errors in Windows PowerShell 5 and PowerShell 7' {
             @($parseErrors).Count | Should -Be 0
             $code = '$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile(''' + $scriptPath.Replace("'", "''") +
