@@ -9,8 +9,22 @@ const FIELDS = new Set([
   'reasoning_effort', 'user', 'usage',
 ]);
 const FINISH_REASONS = new Set(['stop', 'end', 'length', 'tool_calls']);
+const MAX_TOOLS = 100;
+const REASONING_EFFORT = 'low';
 const fail = () => { throw new Error('Router operation unavailable'); };
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// The router answers 422 when history carries reasoning_text or reasoning_opaque.
+const cleanMessage = (message) => {
+  if (!isRecord(message) || !('reasoning_text' in message || 'reasoning_opaque' in message)) {
+    return message;
+  }
+  const { reasoning_text: readable, reasoning_opaque: opaque, ...rest } = message;
+  if (typeof readable === 'string' && readable && rest.reasoning_content === undefined) {
+    rest.reasoning_content = readable;
+  }
+  return rest;
+};
 const optional = (value, predicate) => value === undefined || value === null || predicate(value);
 const keysAllowed = (value, keys) => Object.keys(value).every((key) => keys.includes(key));
 const nonnegativeInteger = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -227,6 +241,10 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
     }
     if (output.tools !== undefined) {
       if (!Array.isArray(output.tools)) fail();
+      if (output.tools.length > MAX_TOOLS) {
+        throw Object.assign(new Error(`Router supports at most ${MAX_TOOLS} tools, `
+          + `this request has ${output.tools.length}. Disable MCP servers or tools.`), { expose: true });
+      }
       // The router rejects tool schemas that carry a JSON Schema dialect marker.
       output.tools = output.tools.map((tool) => {
         const parameters = tool?.function?.parameters;
@@ -238,6 +256,10 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
     if (output.response_format !== undefined
       && !['text', 'json_object'].includes(output.response_format?.type)) fail();
     if (output.reasoning !== undefined && output.reasoning_effort !== undefined) fail();
+    // Only this effort makes the router stream readable thinking; every variant maps to it.
+    delete output.reasoning;
+    output.reasoning_effort = REASONING_EFFORT;
+    output.messages = output.messages.map(cleanMessage);
     if (output.usage !== undefined) {
       if (!output.usage || typeof output.usage.include !== 'boolean') fail();
       output.usage = { include: output.usage.include };
@@ -303,7 +325,7 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
       if ([422, 503].includes(response.status)) headers.set('x-should-retry', 'false');
       if (response.body) void response.body.cancel().catch(() => {});
       const body = [204, 205, 304].includes(response.status) ? null
-        : '{"error":{"message":"Router request failed"}}';
+        : `{"error":{"message":"Router request failed (HTTP ${response.status})"}}`;
       return new Response(body, { status: response.status, headers });
     }
     if (!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) fail();

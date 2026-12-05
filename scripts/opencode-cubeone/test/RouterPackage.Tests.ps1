@@ -13,7 +13,7 @@ $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('router-package-test-' + [g
 $fixture = Join-Path $temp 'scripts\opencode-cubeone'
 $capture = Join-Path $temp 'captured'
 $linux = Join-Path $temp 'linux'
-$routerFiles = @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')
+$routerFiles = @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'key.js', 'gui-experimental.cjs')
 
 try {
     New-Item -ItemType Directory -Path $fixture -Force | Out-Null

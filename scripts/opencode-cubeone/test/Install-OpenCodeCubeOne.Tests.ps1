@@ -799,7 +799,7 @@ function New-SyntheticPackage {
         'plugins\cubeone-sale\server.js', 'plugins\cubeone-sale\sale.js',
         'plugins\cubeone-auto-pin\server.js', 'plugins\cubeone-auto-pin\pin.js',
         'plugins\cubeone-router\package.json', 'plugins\cubeone-router\server.js', 'plugins\cubeone-router\router.js',
-        'plugins\cubeone-router\rpc.js', 'plugins\cubeone-router\principal.js', 'plugins\cubeone-router\gui-experimental.cjs',
+        'plugins\cubeone-router\rpc.js', 'plugins\cubeone-router\principal.js', 'plugins\cubeone-router\key.js', 'plugins\cubeone-router\gui-experimental.cjs',
         'user\opencode.jsonc', 'user\opencode-mem.jsonc', 'user\vorgaben\a.md', 'user\rules\optional\a.md',
         'Set-OpenCodePrincipal.ps1')
     foreach ($item in $required) {
@@ -931,7 +931,7 @@ Invoke-Case 'router plugin: all runtime files are staged without remote setup' {
     try {
         $run = Invoke-WholeInstall -CurrentSid $sidUserA
         Assert-True (-not $run.Ran) 'remote setup ran'
-        foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')) {
+        foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'key.js', 'gui-experimental.cjs')) {
             $source = Join-Path $run.Package "plugins\cubeone-router\$file"
             $target = Join-Path $global:WholeRunStaging "cubeone\plugins\cubeone-router\$file"
             Assert-True (Test-Path -LiteralPath $target -PathType Leaf) "router file not staged: $file"
@@ -943,7 +943,7 @@ Invoke-Case 'router plugin: all runtime files are staged without remote setup' {
 }
 
 Invoke-Case 'router plugin: missing runtime files fail before managed or personal installation' {
-    foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')) {
+    foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'key.js', 'gui-experimental.cjs')) {
         $package = New-SyntheticPackage
         Remove-Item -LiteralPath (Join-Path $package "plugins\cubeone-router\$file")
         $global:WholeRunCalls = New-Object System.Collections.ArrayList

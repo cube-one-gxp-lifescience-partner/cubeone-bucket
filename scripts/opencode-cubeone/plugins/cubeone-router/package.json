@@ -1,6 +1,6 @@
 {
   "name": "cubeone-router",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "exports": {
@@ -9,7 +9,8 @@
   "files": [
     "server.js",
     "router.js",
-    "principal.js"
+    "principal.js",
+    "key.js"
   ],
   "scripts": {
     "test": "node --test test/*.test.js",

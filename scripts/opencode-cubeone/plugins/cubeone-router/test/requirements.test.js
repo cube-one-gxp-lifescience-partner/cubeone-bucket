@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { createRouter } from '../router.js';
 import { createPlugin } from '../server.js';
 import { parsePrincipal } from '../principal.js';
+import { resolveRouterKey } from '../key.js';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const id = 'synthetic_principal_123456789';
 const chat = 'https://router.cubeone.de/v1/chat/completions';
@@ -51,6 +55,77 @@ test('tool parameter schemas lose only the JSON Schema dialect marker', async ()
     tools[1],
   ]);
   await assert.rejects(router().prepare('ses_123', req({ ...body, tools: {} })));
+});
+
+test('more than 100 tools are rejected with a readable reason and failures show the status', async () => {
+  const tool = (n) => ({ type: 'function', function: { name: `t${n}`, parameters: { type: 'object' } } });
+  const tools = Array.from({ length: 100 }, (_, n) => tool(n));
+  await router().prepare('ses_123', req({ ...body, tools }));
+  await assert.rejects(router().prepare('ses_123', req({ ...body, tools: [...tools, tool(100)] })),
+    /at most 100 tools, this request has 101/);
+  const failed = router().wrap('ses_123', Object.defineProperty(new Response('x', { status: 422 }), 'url', { value: chat }), () => {});
+  assert.match(await failed.text(), /Router request failed \(HTTP 422\)/);
+});
+
+test('every variant is mapped to one reasoning effort so thinking stays readable', async () => {
+  for (const extra of [{}, { reasoning_effort: 'high' }, { reasoning: { effort: 'medium' } }]) {
+    const sent = await (await router().prepare('ses_123', req({ ...body, ...extra }))).json();
+    assert.equal(sent.reasoning_effort, 'low');
+    assert.equal(sent.reasoning, undefined);
+  }
+  await assert.rejects(router().prepare('ses_123', req({ ...body, reasoning: {}, reasoning_effort: 'low' })));
+});
+
+test('history loses the reasoning fields that the router rejects', async () => {
+  const messages = [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'a', reasoning_text: 'why', reasoning_opaque: 'blob' },
+    { role: 'assistant', content: 'b', reasoning_text: 'x', reasoning_content: 'kept', reasoning_details: [] },
+    { role: 'assistant', content: 'c', reasoning_opaque: 'blob' },
+  ];
+  const sent = await (await router().prepare('ses_123', req({ ...body, messages }))).json();
+  assert.deepEqual(sent.messages, [
+    messages[0],
+    { role: 'assistant', content: 'a', reasoning_content: 'why' },
+    { role: 'assistant', content: 'b', reasoning_content: 'kept', reasoning_details: [] },
+    { role: 'assistant', content: 'c' },
+  ]);
+});
+
+test('the router key comes from the environment first and then from the user key file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-key-'));
+  try {
+    await mkdir(join(root, 'opencode'));
+    const environment = { XDG_CONFIG_HOME: root };
+    const home = () => join(root, 'missing');
+    assert.equal(resolveRouterKey({ environment, home }), undefined);
+    await writeFile(join(root, 'opencode', 'router.key'), 'file-key\n');
+    assert.equal(resolveRouterKey({ environment, home }), 'file-key');
+    assert.equal(resolveRouterKey({ environment: { ...environment, MODEL_ROUTER_KEY: 'env-key' }, home }), 'env-key');
+    await mkdir(join(root, 'home', '.config', 'opencode'), { recursive: true });
+    await writeFile(join(root, 'home', '.config', 'opencode', 'router.key'), 'home-key');
+    assert.equal(resolveRouterKey({ environment, home: () => join(root, 'home') }), 'home-key');
+    await writeFile(join(root, 'opencode', 'router.key'), 'x'.repeat(5000));
+    assert.equal(resolveRouterKey({ environment, home }), undefined);
+    await writeFile(join(root, 'opencode', 'router.key'), ' \n');
+    assert.equal(resolveRouterKey({ environment, home }), undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the tool limit reason reaches the user while other failures stay generic', async () => {
+  const plugin = createPlugin({ fetch: async () => new Response(''), token: () => 'fake-key',
+    subject: async () => id });
+  const hooks = {};
+  await plugin.setup({ provider: { transform: async () => {} },
+    session: { hook: async (name, handler) => { hooks[name] = handler; } } });
+  const tool = (n) => ({ type: 'function', function: { name: `t${n}`, parameters: { type: 'object' } } });
+  const event = (value) => ({ model: { providerID: 'cubeone-router', id: 'cubeone/auto-eu' },
+    sessionID: 'ses_123', kind: 'primary', request: req(value) });
+  await assert.rejects(hooks['http.request'](event({ ...body, tools: Array.from({ length: 101 }, (_, n) => tool(n)) })),
+    /at most 100 tools/);
+  await assert.rejects(hooks['http.request'](event({ ...body, stream: false })), /^Error: Router operation unavailable$/);
 });
 
 test('stream tools and finish are not exposed before a complete DONE event', async () => {

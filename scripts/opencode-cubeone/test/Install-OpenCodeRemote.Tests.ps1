@@ -195,6 +195,20 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             (& $ps5 -NoProfile -EncodedCommand $encoded) | Should -Be '0'
         }
 
+        It 'reads the router key from the environment, never prints it and sends it only through the staged file' {
+            $text = [System.IO.File]::ReadAllText($scriptPath)
+            $function = $ast.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-RouterKey'
+            }, $true)
+            $function | Should -Not -BeNullOrEmpty
+            $function.Extent.Text | Should -Match "'Machine', 'User', 'Process'"
+            $function.Extent.Text | Should -Not -Match 'Write-(Host|Output)'
+            $text -match 'Write-(Host|Output|Verbose|Warning)[^\r\n]*\$routerKey' | Should -Be $false
+            ([regex]::Matches($text, "Join-Path \`$work 'router\.key'")).Count | Should -BeGreaterThan 0
+            $text -match 'ssh[^\r\n]*\$routerKey' | Should -Be $false
+        }
+
         It 'has no fixed /tmp path for the key or the package and no world-readable receive' {
             $text = [System.IO.File]::ReadAllText($scriptPath)
             $text -match 'cubeone-openrouter\.key' | Should -Be $false
@@ -1428,6 +1442,41 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             [System.IO.File]::ReadAllText((Join-Path $homeDir '.config\opencode\openrouter.key')) | Should -Be $syntheticKey
             [System.IO.File]::ReadAllText((Join-Path $personDir 'openrouter.key')) | Should -Be $syntheticKey
             @(Get-ChildItem -LiteralPath (Join-Path $homeDir '.config\opencode') -Force | Where-Object { $_.Name -like '.openrouter.key.*' }).Count | Should -Be 0
+            Test-Path -LiteralPath $stage.Windows | Should -Be $false
+        }
+
+        It 'key script also installs the router key as router.key with mode 0600 and prints neither key' -Skip:(-not $haveBash) {
+            $routerKey = 'SYNTHETIC-ROUTER-KEY-0123456789'
+            $routerLength = $utf8.GetByteCount($routerKey)
+            $stage = New-StageWithFiles @{
+                'openrouter.key' = [System.IO.File]::ReadAllBytes($keyPayload)
+                'router.key'     = $utf8.GetBytes($routerKey)
+            }
+            $result = Invoke-LocalBash -Script $keyScript -HomeDir $HomeDir -ScriptArguments @($stage.Posix, $keyLength, $routerLength)
+            $result.Code | Should -Be 0
+            ($result.Out + $result.Err).Contains($syntheticKey) | Should -Be $false
+            ($result.Out + $result.Err).Contains($routerKey) | Should -Be $false
+            [System.IO.File]::ReadAllText((Join-Path $homeDir '.config\opencode\router.key')) | Should -Be $routerKey
+            [System.IO.File]::ReadAllText((Join-Path $homeDir '.config\opencode\openrouter.key')) | Should -Be $syntheticKey
+            Test-Path -LiteralPath $stage.Windows | Should -Be $false
+        }
+
+        It 'key script without a router key leaves router.key alone, and a short router key fails' -Skip:(-not $haveBash) {
+            New-Item -ItemType Directory -Path (Join-Path $homeDir '.config\opencode') -Force | Out-Null
+            $existing = Join-Path $homeDir '.config\opencode\router.key'
+            [System.IO.File]::WriteAllText($existing, 'previous-router-key', $utf8)
+            $stage = New-StageWithFiles @{ 'openrouter.key' = [System.IO.File]::ReadAllBytes($keyPayload) }
+            $result = Invoke-LocalBash -Script $keyScript -HomeDir $HomeDir -ScriptArguments @($stage.Posix, $keyLength)
+            $result.Code | Should -Be 0
+            [System.IO.File]::ReadAllText($existing) | Should -Be 'previous-router-key'
+            $stage = New-StageWithFiles @{
+                'openrouter.key' = [System.IO.File]::ReadAllBytes($keyPayload)
+                'router.key'     = $utf8.GetBytes('short')
+            }
+            $result = Invoke-LocalBash -Script $keyScript -HomeDir $HomeDir -ScriptArguments @($stage.Posix, $keyLength, 32)
+            $result.Code | Should -Not -Be 0
+            $result.Err | Should -Match 'router key transfer incomplete'
+            [System.IO.File]::ReadAllText($existing) | Should -Be 'previous-router-key'
             Test-Path -LiteralPath $stage.Windows | Should -Be $false
         }
 

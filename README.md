@@ -45,7 +45,7 @@ wiki page.
 
 `bucket/opencode-desktop.json` installs only the OpenCode Desktop app and CLI from opencode.ai (version in the manifest).
 `bucket/opencode-cubeone.json` depends on `opencode-desktop` and independently versions the cube one configuration
-(version 1.1.31) from `files/opencode-cubeone-1.1.31.zip`. The ZIP root contains the installer, `managed`, `user`
+(version 1.1.32) from `files/opencode-cubeone-1.1.32.zip`. The ZIP root contains the installer, `managed`, `user`
 and `plugins`, without a `cubeone` subdirectory. Existing installer sync functions are reused.
 Published zips are immutable: every change of the scripts, rules, plugins or configuration needs a new version.
 
@@ -56,7 +56,11 @@ ZIP 1.1.30 removes that provider and the plugin entry from the configuration aga
 `Auto (ZDR, EU)` and `Auto (ZDR, SALE)`; the plugin files stay in the package unused.
 ZIP 1.1.31 makes **Auto (ZDR, EU)** the `cubeone-router` model (plugin 0.1.2, no variants) and default of every role.
 The provider `OpenRouter (ZDR, EU)` uses `https://eu.openrouter.ai/api/v1` and keeps only the Latest aliases with an
-EU endpoint. Each SHA-256 is recorded in the configuration
+EU endpoint.
+ZIP 1.1.32 updates the router plugin to 0.1.3: every variant sends the same low reasoning effort, `reasoning_text` and
+`reasoning_opaque` are removed from the history, more than 100 tools and HTTP failures give a readable message, and the
+router key is also read from `~/.config/opencode/router.key`. `Install-OpenCodeRemote.ps1` copies `MODEL_ROUTER_KEY` of
+the desktop to that file on the Linux targets (mode 0600, also with `-KeyOnly`). Each SHA-256 is recorded in the configuration
 manifest; unchanged production dependencies are retained.
 The strict installer checks the actual managed file list and contents before confirming success.
 Desktop updates neither run that installer nor change machine or personal configuration.

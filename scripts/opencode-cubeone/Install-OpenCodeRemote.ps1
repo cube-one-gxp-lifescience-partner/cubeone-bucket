@@ -98,6 +98,21 @@ function Get-OpenRouterKey {
     }
 }
 
+function Get-RouterKey {
+    # The cube one router key is the machine or user variable MODEL_ROUTER_KEY. It is optional and never printed.
+    foreach ($scope in 'Machine', 'User', 'Process') {
+        $value = [Environment]::GetEnvironmentVariable('MODEL_ROUTER_KEY', $scope)
+        if (-not $value) { continue }
+        $routerKey = $value.Trim()
+        if ($routerKey -notmatch '^[\x21-\x7e]+$') {
+            Write-Warning "MODEL_ROUTER_KEY ($scope) is not a single printable token and is not sent to the targets."
+            return ''
+        }
+        return $routerKey
+    }
+    return ''
+}
+
 function Get-WslDistros {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -688,6 +703,7 @@ if [ "$TARGET_USER" = "-" ]; then TARGET_USER=""; fi
 INBOX="${2:-}"
 KEY_BYTES="${3:-}"
 TGZ_BYTES="${4:-}"
+ROUTER_BYTES="${5:-0}"
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 trap 'exit 1' INT TERM HUP
@@ -704,6 +720,11 @@ fi
 case "$KEY_BYTES" in ''|*[!0-9]*) echo "invalid expected key size" >&2; exit 1 ;; esac
 if [ "$KEY_BYTES" -gt 0 ] && { [ ! -f "$INBOX/openrouter.key" ] || [ -L "$INBOX/openrouter.key" ] || [ "$(byte_count "$INBOX/openrouter.key")" != "$KEY_BYTES" ]; }; then
     echo "key transfer incomplete" >&2
+    exit 1
+fi
+case "$ROUTER_BYTES" in ''|*[!0-9]*) echo "invalid expected router key size" >&2; exit 1 ;; esac
+if [ "$ROUTER_BYTES" -gt 0 ] && { [ ! -f "$INBOX/router.key" ] || [ -L "$INBOX/router.key" ] || [ "$(byte_count "$INBOX/router.key")" != "$ROUTER_BYTES" ]; }; then
+    echo "router key transfer incomplete" >&2
     exit 1
 fi
 tar -xzf "$INBOX/cubeone-opencode.tgz" -C "$STAGE"
@@ -897,6 +918,11 @@ if [ "$KEY_BYTES" -gt 0 ]; then
     if [ -n "$TARGET_USER" ] && [ "$(id -u)" -eq 0 ]; then KEY_OWNER="$TARGET_USER"; fi
     put_key "$INBOX/openrouter.key" "$HOME_DIR/.config/opencode/openrouter.key" "$KEY_OWNER"
 fi
+if [ "$ROUTER_BYTES" -gt 0 ]; then
+    ROUTER_OWNER=""
+    if [ -n "$TARGET_USER" ] && [ "$(id -u)" -eq 0 ]; then ROUTER_OWNER="$TARGET_USER"; fi
+    put_key "$INBOX/router.key" "$HOME_DIR/.config/opencode/router.key" "$ROUTER_OWNER"
+fi
 printf 'installed %s\n' "$ROOT"
 '@
 $installSh = $commonSh + "`n" + $installBodySh
@@ -1005,6 +1031,7 @@ function Update-OpenRouterKeyOnTargets {
     $linuxSh = @'
 INBOX="${1:-}"
 KEY_BYTES="${2:-}"
+ROUTER_BYTES="${3:-0}"
 trap 'exit 1' INT TERM HUP
 if ! check_inbox "$INBOX" ""; then
   echo "invalid or foreign staging directory" >&2
@@ -1019,9 +1046,17 @@ if [ "$(byte_count "$INBOX/openrouter.key")" != "$KEY_BYTES" ]; then
   echo "key transfer incomplete" >&2
   exit 1
 fi
+case "$ROUTER_BYTES" in ''|*[!0-9]*) echo "invalid expected router key size" >&2; exit 1 ;; esac
+if [ "$ROUTER_BYTES" -gt 0 ] && [ "$(byte_count "$INBOX/router.key")" != "$ROUTER_BYTES" ]; then
+  echo "router key transfer incomplete" >&2
+  exit 1
+fi
 umask 077
 mkdir -p "$HOME/.config/opencode"
 put_key "$INBOX/openrouter.key" "$HOME/.config/opencode/openrouter.key"
+if [ "$ROUTER_BYTES" -gt 0 ]; then
+  put_key "$INBOX/router.key" "$HOME/.config/opencode/router.key"
+fi
 if [ -d "$HOME/.local/config/opencode-people" ]; then
   find "$HOME/.local/config/opencode-people" -type f -path '*/opencode/openrouter.key' -print0 | while IFS= read -r -d '' person_key; do
     put_key "$INBOX/openrouter.key" "$person_key" || exit 1
@@ -1061,13 +1096,21 @@ Write-Output ("bytes=" + $k.Length + " hklm=" + $hklm)
     $expected = $key.Length
     $keyBytes = $utf8.GetByteCount($key)
     $keyFiles = [ordered]@{ 'openrouter.key' = $keyFile }
+    $routerKey = Get-RouterKey
+    $routerBytes = 0
+    if ($routerKey) {
+        $routerKeyFile = Join-Path $work 'router.key'
+        [System.IO.File]::WriteAllText($routerKeyFile, $routerKey, $utf8)
+        $routerBytes = $utf8.GetByteCount($routerKey)
+        $keyFiles['router.key'] = $routerKeyFile
+    }
     try {
         if (-not $SkipWsl -and -not $OnlyHost) {
             foreach ($distro in @(Get-WslDistros)) {
                 $target = New-RemoteTarget -Kind 'wsl' -Name $distro
                 try {
                     $recv = Invoke-StagedScript -Target $target -StageScriptPath $stageScript -Files $keyFiles `
-                        -ScriptPath $linuxScript -TrailingArguments @($keyBytes)
+                        -ScriptPath $linuxScript -TrailingArguments @($keyBytes, $routerBytes)
                     Invoke-Checked $recv "Key on WSL $distro"
                     Write-Host "WSL ${distro}: $($recv.Out.Trim())" -ForegroundColor Green
                     $tally.Succeeded++
@@ -1090,7 +1133,7 @@ Write-Output ("bytes=" + $k.Length + " hklm=" + $hklm)
                 $hostOs = Get-SshHostOs -SshArguments $sshArgs -UserProfile $ProfilePath
                 if ($hostOs.Os -eq 'Linux') {
                     $recv = Invoke-StagedScript -Target $target -StageScriptPath $stageScript -Files $keyFiles `
-                        -ScriptPath $linuxScript -TrailingArguments @($keyBytes)
+                        -ScriptPath $linuxScript -TrailingArguments @($keyBytes, $routerBytes)
                     Invoke-Checked $recv "Key on SSH $sshHost"
                     $line = $recv.Out.Trim()
                     if ($line -notmatch "bytes=$keyBytes(\s|$)") {
@@ -1147,6 +1190,7 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ('opencode-remote-' + [guid]
 $payload = Join-Path $work 'payload'
 $tar = Join-Path $work 'cubeone-opencode.tgz'
 $keyFile = Join-Path $work 'openrouter.key'
+$routerKeyFile = Join-Path $work 'router.key'
 $scriptFile = Join-Path $work 'install.sh'
 $cliInstallFile = Join-Path $work 'install-cli.sh'
 $personFile = Join-Path $work 'install-person.sh'
@@ -1189,6 +1233,15 @@ try {
     # The package is always sent; the key only when one is deposited, so an empty key never replaces a good one.
     $installFiles = [ordered]@{ 'cubeone-opencode.tgz' = $tar }
     if ($key) { $installFiles['openrouter.key'] = $keyFile }
+    $routerKey = Get-RouterKey
+    $routerBytes = 0
+    if ($routerKey) {
+        [System.IO.File]::WriteAllText($routerKeyFile, $routerKey, $utf8)
+        $routerBytes = $utf8.GetByteCount($routerKey)
+        $installFiles['router.key'] = $routerKeyFile
+    } else {
+        Write-Warning 'MODEL_ROUTER_KEY is not set on this computer. Auto (ZDR, EU) fails on the targets until router.key exists.'
+    }
 
     $ok = 0
     if (-not $SkipWsl -and -not $OnlyHost) {
@@ -1200,7 +1253,7 @@ try {
             if (-not $wslUser) { throw 'could not resolve the WSL user' }
             # Package and key go into a private 0700 directory of the distro user, never to a fixed /tmp path.
             $recv = Invoke-StagedScript -Target $target -StageScriptPath $stageFile -Files $installFiles `
-                -ScriptPath $scriptFile -LeadingArguments @($wslUser) -TrailingArguments @($keyBytes, $tgzBytes) -AsRoot
+                -ScriptPath $scriptFile -LeadingArguments @($wslUser) -TrailingArguments @($keyBytes, $tgzBytes, $routerBytes) -AsRoot
             Invoke-Checked $recv "Install on WSL $distro"
             Write-Host "WSL ${distro}: $($recv.Out.Trim())" -ForegroundColor Green
             $ok++
@@ -1257,7 +1310,7 @@ try {
             # leaves the ">" for the remote shell instead of redirecting ssh's own stdout into a local file.
             Write-Host "SSH ${sshHost}: copying and installing the package ..."
             $recv = Invoke-StagedScript -Target $target -StageScriptPath $stageFile -Files $installFiles `
-                -ScriptPath $scriptFile -LeadingArguments @('-') -TrailingArguments @($keyBytes, $tgzBytes)
+                -ScriptPath $scriptFile -LeadingArguments @('-') -TrailingArguments @($keyBytes, $tgzBytes, $routerBytes)
             Invoke-Checked $recv "Install on SSH $sshHost"
             Write-Host "SSH ${sshHost}: $($recv.Out.Trim())" -ForegroundColor Green
             $tally.Succeeded++

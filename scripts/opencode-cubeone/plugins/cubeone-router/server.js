@@ -1,5 +1,6 @@
 import { createRouter } from './router.js';
 import { resolvePrincipal } from './principal.js';
+import { resolveRouterKey } from './key.js';
 
 const PROVIDER = 'cubeone-router';
 const AUTO = 'cubeone/auto-eu';
@@ -13,8 +14,9 @@ const BASE = 'https://router.cubeone.de';
  * @author Marvin Fenßel
  * @created 04.12.2026
  * @changelog 05.12.2026 - Decouple request processing from the deferred pin display.
+ * @changelog 05.12.2026 - Read the router key from the user key file and show the tool limit.
  */
-export function createPlugin({ fetch = globalThis.fetch, token = () => process.env.MODEL_ROUTER_KEY,
+export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKey,
   subject = resolvePrincipal, baseURL = BASE } = {}) {
   return {
     id: PROVIDER,
@@ -37,8 +39,8 @@ export function createPlugin({ fetch = globalThis.fetch, token = () => process.e
         validateSessionID(event.sessionID);
         try {
           event.request = await router.prepare(event.sessionID, event.request, event.kind);
-        } catch {
-          throw new Error('Router operation unavailable');
+        } catch (error) {
+          throw error?.expose === true ? error : new Error('Router operation unavailable');
         }
       }, { providerID: PROVIDER });
       await ctx.session.hook('http.response', async (event) => {

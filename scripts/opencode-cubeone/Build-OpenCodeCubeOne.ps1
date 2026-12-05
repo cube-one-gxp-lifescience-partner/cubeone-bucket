@@ -26,7 +26,7 @@ if (Test-Path -LiteralPath $out) {
     throw "$out already exists. Published packages are immutable, pick a new version."
 }
 
-foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'gui-experimental.cjs')) {
+foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'principal.js', 'key.js', 'gui-experimental.cjs')) {
     $path = Join-Path $root "plugins\cubeone-router\$file"
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Router plugin is incomplete, missing $path"
