@@ -345,7 +345,8 @@ node --test tests/opencode-packages.test.cjs
 cd scripts\opencode-cubeone\test
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-OpenCodeCubeOne.Tests.ps1
 pwsh -NoProfile -File .\Install-OpenCodeCubeOne.Tests.ps1
-powershell.exe -NoProfile -Command "Import-Module Pester -RequiredVersion 3.4.0; Invoke-Pester -Path .\Install-OpenCodeRemote.Tests.ps1"
+powershell.exe -NoProfile -Command "Import-Module Pester -MinimumVersion 5.2.0; Invoke-Pester -Path .\Install-OpenCodeRemote.Tests.ps1"
+pwsh -NoProfile -Command "Import-Module Pester -MinimumVersion 5.2.0; Invoke-Pester -Path .\Install-OpenCodeRemote.Tests.ps1"
 ```
 
 The generator, the role mapping and the memory seed are tested with Node on synthetic catalogs (no network, no key):
@@ -354,9 +355,8 @@ The generator, the role mapping and the memory seed are tested with Node on synt
 node --test scripts\opencode-cubeone\test scripts\opencode-cubeone\plugins\cubeone-sale\test scripts\opencode-cubeone\plugins\cubeone-auto-pin\test scripts\opencode-cubeone\plugins\cubeone-ssh-hosts\test
 ```
 
-`Install-OpenCodeRemote.Tests.ps1` needs Pester 3.4, which is installed for Windows PowerShell. Under `pwsh`
-four older cases fail because Pester 3.4 cannot evaluate `Should Throw` there; that is not a regression. The
-transport is always replaced by a mock: no ssh, wsl, registry key or scheduled task is used.
+`Install-OpenCodeRemote.Tests.ps1` requires Pester 5.2 or newer on both shells. Remote transfers use a mocked
+transport; no SSH connection, WSL, registry key or scheduled task is used.
 
 ### Releasing a new package
 
