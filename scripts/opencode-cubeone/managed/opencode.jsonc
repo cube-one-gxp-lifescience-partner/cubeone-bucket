@@ -953,48 +953,6 @@
         }
       }
     },
-    "cubeone-router": {
-      "name": "cube one Router",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "env": [
-        "MODEL_ROUTER_KEY"
-      ],
-      "settings": {
-        "baseURL": "https://router.cubeone.de/v1",
-        "headerTimeout": 130000,
-        "chunkTimeout": 130000
-      },
-      "models": {
-        "cubeone/auto-eu": {
-          "name": "Auto (ZDR, Europe)",
-          "modalities": {
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 32768,
-            "output": 4096
-          }
-        }
-      }
-    },
     "openrouter-zdr-sale": {
       "name": "OpenRouter (ZDR, SALE)",
       "package": "@opencode/ai/providers/openrouter",
@@ -1184,11 +1142,6 @@
     },
     {
       "action": "provider.use",
-      "resource": "cubeone-router",
-      "effect": "allow"
-    },
-    {
-      "action": "provider.use",
       "resource": "openrouter-zdr-sale",
       "effect": "allow"
     },
@@ -1205,11 +1158,6 @@
     {
       "action": "integration.use",
       "resource": "openrouter-zdr",
-      "effect": "allow"
-    },
-    {
-      "action": "integration.use",
-      "resource": "cubeone-router",
       "effect": "allow"
     },
     {
@@ -1591,9 +1539,6 @@
             "minimax/minimax-m3.1-flash",
             "openrouter/auto"
           ],
-          "cubeone-router": [
-            "cubeone/auto-eu"
-          ],
           "openrouter-zdr-sale": [
             "openrouter/auto"
           ]
@@ -1618,9 +1563,6 @@
     },
     "@tarquinen/opencode-dcp@3.2.0",
     "opencode-mem@2.39.0",
-    {
-      "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-router"
-    },
     {
       "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-sale"
     },
