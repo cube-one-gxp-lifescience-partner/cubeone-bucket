@@ -29,6 +29,13 @@ $pesterConfig = New-PesterConfiguration -Hashtable @{
 }
 $result = Invoke-Pester -Configuration $pesterConfig
 if ($result.Result -ne 'Passed') { exit 1 }
+$skippedManifests = @($result.Tests | Where-Object {
+    $_.Result -eq 'Skipped' -and $_.Path[0] -eq 'Manifest validates against the schema'
+})
+if ($skippedManifests.Count -gt 0) {
+    Write-Error 'Scoop manifest validation was skipped.'
+    exit 1
+}
 
 $shellPath = (Get-Process -Id $PID).Path
 foreach ($testPath in $standaloneTests) {
