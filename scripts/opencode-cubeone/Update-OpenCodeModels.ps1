@@ -71,6 +71,7 @@ $ContextPruningPackage = '@tarquinen/opencode-dcp@3.2.0'
 $MemoryPackage = 'opencode-mem@2.39.0'
 
 $AgentRoot = Join-Path $PSScriptRoot 'agents'
+$BuiltinSubagents = @('explore', 'general')
 $ReadOnly = @(
     [ordered]@{ action = '*'; resource = '*'; effect = 'allow' }
     [ordered]@{ action = 'edit'; resource = '*'; effect = 'deny' }
@@ -390,6 +391,15 @@ foreach ($name in $Agents.Keys) {
     $agentConfig[$name].description = $agent.description
     $agentConfig[$name].system = (Get-Content -LiteralPath (Join-Path $AgentRoot "$name.md") -Raw -Encoding utf8).Trim()
     $agentConfig[$name].permissions = @($agent.permissions)
+}
+# Built-in subagents keep their prompt and permissions, but would inherit the parent model.
+foreach ($name in $BuiltinSubagents) {
+    $agentConfig[$name] = [ordered]@{
+        model = [ordered]@{
+            providerID = $RouterProviderId
+            model      = $RouterModelKey
+        }
+    }
 }
 if (-not $searchReady) {
     $agentConfig.orchestrator.permissions = @($agentConfig.orchestrator.permissions | Where-Object { $_.resource -ne 'researcher' })

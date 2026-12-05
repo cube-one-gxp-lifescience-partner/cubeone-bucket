@@ -25,6 +25,7 @@ const SONNET = 'anthropic/claude-sonnet-5.5';
 const SALE_MODEL = 'tencent/hy4';
 const SENTINEL = '// sentinel: a failed run must leave this file alone\n';
 const ROLES = ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer'];
+const BUILTIN_SUBAGENTS = ['explore', 'general'];
 const pluginNamed = (config, name) => config.plugins.find((plugin) => (plugin.package ?? plugin).endsWith?.(`/${name}`));
 
 function catalogEntry(id, inputs, extra = {}) {
@@ -96,8 +97,11 @@ function run(data, options = {}) {
 
 function assertRoles(config) {
   assert.equal(config.model, `${ROUTER}/${AUTO}`);
-  for (const name of ROLES) {
+  for (const name of [...ROLES, ...BUILTIN_SUBAGENTS]) {
     assert.deepEqual(config.agents[name].model, { providerID: ROUTER, model: AUTO }, name);
+  }
+  for (const name of BUILTIN_SUBAGENTS) {
+    assert.deepEqual(Object.keys(config.agents[name]), ['model'], name);
   }
   assert.equal(config.agents.ask.model, undefined);
 }
@@ -129,7 +133,7 @@ function assertRouter(config) {
 test('managed root, roles, router shape, policies and plugins', () => {
   assertRoles(managed);
   assertRouter(managed);
-  assert.deepEqual(Object.keys(managed.agents).sort(), [...ROLES, 'ask'].sort());
+  assert.deepEqual(Object.keys(managed.agents).sort(), [...ROLES, ...BUILTIN_SUBAGENTS, 'ask'].sort());
   const packages = managed.plugins.map((plugin) => plugin.package ?? plugin);
   assert.equal(packages[packages.indexOf('opencode-mem@2.39.0') + 1], 'C:/ProgramData/opencode/cubeone/plugins/cubeone-router');
   assert.equal(packages[packages.indexOf('C:/ProgramData/opencode/cubeone/plugins/cubeone-router') + 1],
@@ -165,7 +169,7 @@ test('managed output is CRLF UTF-8 without BOM and has the generated header', ()
 
 test('managed prompts match agent files and do not describe role variants', () => {
   const lf = (text) => text.replace(/\r\n/g, '\n');
-  for (const name of Object.keys(managed.agents)) {
+  for (const name of [...ROLES, 'ask']) {
     assert.equal(lf(managed.agents[name].system), lf(fs.readFileSync(path.join(root, 'agents', `${name}.md`), 'utf8')).trim(), name);
   }
   const prompt = managed.agents.orchestrator.system;

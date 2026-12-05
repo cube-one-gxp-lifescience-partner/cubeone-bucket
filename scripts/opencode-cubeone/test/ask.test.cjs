@@ -38,7 +38,7 @@ test('offline generator reproduces agent and command definitions without changin
   const agents = source.slice(source.indexOf('$Agents = [ordered]@{'), source.indexOf('\nfunction Test-EuTag'));
   const generator = source.slice(source.indexOf('$agentConfig = [ordered]@{}'), source.indexOf('\n$PipelineCommand'));
   const commands = source.slice(source.indexOf('    commands     = [ordered]@{'), source.indexOf('    agents       = $agentConfig'));
-  const script = `$RouterProviderId = 'cubeone-router'; $RouterModelKey = 'cubeone/auto-eu'; $SearchModel = '~openai/gpt-luna-latest'; $searchReady = $true; $ReadOnly = @(); $AgentRoot = '${path.join(root, 'agents').replaceAll("'", "''")}';\n${agents}\n${generator}\n$config = [ordered]@{\n${commands}\n}; [ordered]@{ agents = $agentConfig; commands = $config.commands } | ConvertTo-Json -Depth 30 -Compress`;
+  const script = `$RouterProviderId = 'cubeone-router'; $RouterModelKey = 'cubeone/auto-eu'; $SearchModel = '~openai/gpt-luna-latest'; $searchReady = $true; $BuiltinSubagents = @('explore', 'general'); $ReadOnly = @(); $AgentRoot = '${path.join(root, 'agents').replaceAll("'", "''")}';\n${agents}\n${generator}\n$config = [ordered]@{\n${commands}\n}; [ordered]@{ agents = $agentConfig; commands = $config.commands } | ConvertTo-Json -Depth 30 -Compress`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cubeone-ask-'));
   let generated;
   try {
@@ -50,7 +50,7 @@ test('offline generator reproduces agent and command definitions without changin
   }
   assert.deepEqual({ ...generated.agents.ask, system: lf(generated.agents.ask.system) }, { ...config.agents.ask, system: lf(config.agents.ask.system) });
   assert.deepEqual(generated.commands.ask, config.commands.ask);
-  for (const name of ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer']) {
+  for (const name of ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer', 'explore', 'general']) {
     assert.deepEqual(generated.agents[name].model, config.agents[name].model);
   }
   assert.equal(generated.agents.ask.model, undefined);

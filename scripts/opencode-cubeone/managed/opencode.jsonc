@@ -909,6 +909,18 @@
           "effect": "deny"
         }
       ]
+    },
+    "explore": {
+      "model": {
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
+      }
+    },
+    "general": {
+      "model": {
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
+      }
     }
   },
   "instructions": [
