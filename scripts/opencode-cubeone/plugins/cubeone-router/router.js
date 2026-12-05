@@ -225,6 +225,16 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
       if (!output.stream_options || typeof output.stream_options.include_usage !== 'boolean') fail();
       output.stream_options = { include_usage: output.stream_options.include_usage };
     }
+    if (output.tools !== undefined) {
+      if (!Array.isArray(output.tools)) fail();
+      // The router rejects tool schemas that carry a JSON Schema dialect marker.
+      output.tools = output.tools.map((tool) => {
+        const parameters = tool?.function?.parameters;
+        if (!parameters || typeof parameters !== 'object' || !('$schema' in parameters)) return tool;
+        const { $schema, ...rest } = parameters;
+        return { ...tool, function: { ...tool.function, parameters: rest } };
+      });
+    }
     if (output.response_format !== undefined
       && !['text', 'json_object'].includes(output.response_format?.type)) fail();
     if (output.reasoning !== undefined && output.reasoning_effort !== undefined) fail();

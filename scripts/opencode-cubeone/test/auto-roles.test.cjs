@@ -5,294 +5,271 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 
-// The generator runs on synthetic catalog and endpoint files in a temporary directory. Nothing here touches the
-// network, an API key or the installed configuration.
+// The generator runs on synthetic files; no network, API key or installed configuration is used.
 const root = path.resolve(__dirname, '..');
 const generator = path.join(root, 'Update-OpenCodeModels.ps1');
 const stripComments = (text) => text.split(/\r?\n/).filter((line) => !line.trimStart().startsWith('//')).join('\n');
-const managed = JSON.parse(stripComments(fs.readFileSync(path.join(root, 'managed/opencode.jsonc'), 'utf8')));
+const managedPath = path.join(root, 'managed/opencode.jsonc');
+const managed = JSON.parse(stripComments(fs.readFileSync(managedPath, 'utf8')));
 const memory = JSON.parse(stripComments(fs.readFileSync(path.join(root, 'user/opencode-mem.jsonc'), 'utf8')));
-
-const pwsh = spawnSync('pwsh', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], { encoding: 'utf8' });
+const pwsh = spawnSync('pwsh', ['-NoProfile', '-Version'], { encoding: 'utf8' });
 const skip = pwsh.status === 0 ? false : 'pwsh is not available';
-
-const AUTO = 'openrouter/auto';
-const EU_MODEL = 'mistralai/mistral-medium-3-5';
+const ROUTER = 'cubeone-router';
+const AUTO = 'cubeone/auto-eu';
 const SEARCH_ALIAS = '~openai/gpt-luna-latest';
 const SEARCH_MODEL = 'openai/gpt-6-luna';
-const US_ONLY_ALIAS = '~openai/gpt-sol-latest';
-const US_ONLY_MODEL = 'openai/gpt-6.1-sol';
+const US_ALIAS = '~openai/gpt-sol-latest';
+const US_MODEL = 'openai/gpt-6.1-sol';
+const SONNET_ALIAS = '~anthropic/claude-sonnet-latest';
+const SONNET = 'anthropic/claude-sonnet-5.5';
+const SALE_MODEL = 'tencent/hy4';
 const SENTINEL = '// sentinel: a failed run must leave this file alone\n';
-const ROLES = {
-  orchestrator: 'intelligence',
-  architect: 'intelligence',
-  developer: 'balanced',
-  reviewer: 'balanced',
-  quick: 'cost',
-  researcher: 'cost',
-};
-const TIERS = { balanced: 'medium', cost: 'low', intelligence: 'max' };
+const ROLES = ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer'];
+const pluginNamed = (config, name) => config.plugins.find((plugin) => (plugin.package ?? plugin).endsWith?.(`/${name}`));
 
 function catalogEntry(id, inputs, extra = {}) {
   return {
-    id,
-    name: `Vendor: ${id}`,
-    context_length: 262144,
-    architecture: { input_modalities: inputs },
-    supported_parameters: ['tools', 'reasoning'],
-    top_provider: { max_completion_tokens: 16384 },
-    pricing: { prompt: '0.000001', completion: '0.000002' },
+    id, name: `Vendor: ${id}`, context_length: 262144,
+    architecture: { input_modalities: inputs }, supported_parameters: ['tools', 'reasoning'],
+    top_provider: { max_completion_tokens: 16384 }, pricing: { prompt: '0.000001', completion: '0.000002' },
     ...extra,
   };
 }
 
 function endpoint(model, tag, extra = {}) {
   return {
-    model_id: model,
-    tag,
-    safety_retention: false,
-    supported_parameters: ['tools', 'temperature'],
-    pricing: { prompt: '0.000001', completion: '0.000002', discount: 0 },
-    ...extra,
+    model_id: model, tag, safety_retention: false, supported_parameters: ['tools', 'temperature'],
+    pricing: { prompt: '0.000001', completion: '0.000002', discount: 0 }, ...extra,
   };
 }
 
-/** A catalog with one EU model that reads images and PDFs, a US-only model and the native search model. */
 function fixture() {
+  const inputs = ['text', 'image', 'file'];
   return {
     catalog: [
-      catalogEntry(AUTO, ['text'], { name: 'Auto Router' }),
-      catalogEntry(EU_MODEL, ['text', 'image', 'file']),
-      catalogEntry(SEARCH_ALIAS, ['text', 'image', 'file'], { alias_target: { slug: SEARCH_MODEL } }),
-      catalogEntry(SEARCH_MODEL, ['text', 'image', 'file']),
-      catalogEntry(US_ONLY_ALIAS, ['text', 'image', 'file'], { alias_target: { slug: US_ONLY_MODEL } }),
-      catalogEntry(US_ONLY_MODEL, ['text', 'image', 'file']),
+      catalogEntry(SEARCH_ALIAS, inputs, { alias_target: { slug: SEARCH_MODEL } }),
+      catalogEntry(SEARCH_MODEL, inputs),
+      catalogEntry(US_ALIAS, inputs, { alias_target: { slug: US_MODEL } }),
+      catalogEntry(US_MODEL, inputs),
+      catalogEntry(SONNET_ALIAS, inputs, { alias_target: { slug: SONNET } }),
+      catalogEntry(SONNET, inputs),
+      catalogEntry(SALE_MODEL, ['text', 'image']),
     ],
-    endpoints: [
-      endpoint(EU_MODEL, 'mistral/eu'),
-      endpoint(SEARCH_MODEL, 'azure/eu', { native_tools: { 'openrouter:web_search': true } }),
-      endpoint(US_ONLY_MODEL, 'vendor/us'),
-    ],
+    endpoints: [endpoint(SEARCH_MODEL, 'azure/eu', { native_tools: { 'openrouter:web_search': true } }),
+      endpoint(US_MODEL, 'vendor/us'), endpoint(SONNET, 'amazon-bedrock/eu-west-1'),
+      endpoint(SALE_MODEL, 'vendor/us')],
   };
 }
 
-function run(data) {
+function run(data, options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cubeone-auto-roles-'));
   try {
-    fs.writeFileSync(path.join(dir, 'catalog.json'), JSON.stringify({ data: data.catalog }));
-    fs.writeFileSync(path.join(dir, 'zdr.json'), JSON.stringify({ data: data.endpoints }));
+    const catalog = path.join(dir, 'catalog.json');
+    const endpoints = path.join(dir, 'zdr.json');
     const out = path.join(dir, 'managed.jsonc');
+    fs.writeFileSync(catalog, JSON.stringify({ data: data.catalog }));
+    fs.writeFileSync(endpoints, JSON.stringify({ data: data.endpoints }));
     fs.writeFileSync(out, SENTINEL);
-    const result = spawnSync(
-      'pwsh',
-      ['-NoProfile', '-NonInteractive', '-File', generator, '-OutFile', out,
-        '-CatalogFile', path.join(dir, 'catalog.json'), '-ZdrEndpointsFile', path.join(dir, 'zdr.json')],
-      { encoding: 'utf8' },
-    );
+    let script = generator;
+    if (options.nonAlias) {
+      script = path.join(dir, 'Update-OpenCodeModels.ps1');
+      const source = fs.readFileSync(generator, 'utf8').replace(/\r\n/g, '\n')
+        .replace("$CuratedModels = @(\n", "$CuratedModels = @(\n    'vendor/concrete'\n");
+      fs.writeFileSync(script, source);
+      fs.cpSync(path.join(root, 'agents'), path.join(dir, 'agents'), { recursive: true });
+    }
+    const args = ['-NoProfile', '-NonInteractive', '-File', script, '-OutFile', out,
+      '-CatalogFile', catalog, '-ZdrEndpointsFile', endpoints];
+    if (data.euEndpoints) {
+      const euFile = path.join(dir, 'eu-zdr.json');
+      fs.writeFileSync(euFile, JSON.stringify({ data: data.euEndpoints }));
+      args.push('-EuZdrEndpointsFile', euFile);
+    }
+    const result = spawnSync('pwsh', args, { encoding: 'utf8' });
     const text = fs.readFileSync(out, 'utf8');
-    return {
-      status: result.status,
-      output: `${result.stdout}\n${result.stderr}`,
-      untouched: text === SENTINEL,
-      config: result.status === 0 ? JSON.parse(stripComments(text)) : undefined,
-    };
+    return { status: result.status, output: `${result.stdout}\n${result.stderr}`, untouched: text === SENTINEL,
+      config: result.status === 0 ? JSON.parse(stripComments(text)) : undefined };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-const bodies = (entry) => [entry.body, ...entry.variants.map((variant) => variant.body)];
-
 function assertRoles(config) {
-  assert.equal(config.model, `openrouter-zdr/${AUTO}`);
-  assert.ok(!config.model.includes('#'), 'the root model carries no variant');
-  for (const [name, variant] of Object.entries(ROLES)) {
-    assert.deepEqual(config.agents[name].model, { providerID: 'openrouter-zdr', model: AUTO, variant }, name);
+  assert.equal(config.model, `${ROUTER}/${AUTO}`);
+  for (const name of ROLES) {
+    assert.deepEqual(config.agents[name].model, { providerID: ROUTER, model: AUTO }, name);
   }
-  assert.equal(config.agents.ask.model, undefined, 'Ask keeps inheriting the current model');
+  assert.equal(config.agents.ask.model, undefined);
 }
 
-test('managed config: root model is Auto without a variant and the roles pick only a variant', () => {
+function assertRouter(config) {
+  assert.equal(Object.keys(config.providers)[0], ROUTER);
+  const provider = config.providers[ROUTER];
+  assert.equal(provider.name, 'cube one Router');
+  assert.equal(provider.package, '@opencode/ai/providers/openai-compatible');
+  assert.deepEqual(provider.env, ['MODEL_ROUTER_KEY']);
+  assert.deepEqual(provider.settings, { baseURL: 'https://router.cubeone.de/v1', headerTimeout: 130000,
+    chunkTimeout: 130000 });
+  assert.deepEqual(provider.models[AUTO], {
+    name: 'Auto (ZDR, EU)', modalities: { input: ['text', 'image', 'pdf'], output: ['text'] },
+    capabilities: { tools: true, input: ['text', 'image', 'pdf'], output: ['text'] },
+    limit: { context: 128000, output: 32000 },
+  });
+  for (const action of ['provider.use', 'integration.use']) {
+    assert.ok(config.policies.some((rule) => rule.action === action && rule.resource === ROUTER && rule.effect === 'allow'));
+  }
+  assert.ok(pluginNamed(config, 'cubeone-router'));
+  assert.equal(pluginNamed(config, 'cubeone-auto-pin'), undefined);
+  const curated = pluginNamed(config, 'cubeone-vorgaben').options.models;
+  assert.deepEqual(curated[ROUTER], [AUTO]);
+  assert.deepEqual(curated['openrouter-zdr'], Object.keys(config.providers['openrouter-zdr'].models));
+  assert.deepEqual(curated['openrouter-zdr-sale'], Object.keys(config.providers['openrouter-zdr-sale'].models));
+}
+
+test('managed root, roles, router shape, policies and plugins', () => {
   assertRoles(managed);
-  assert.deepEqual(Object.keys(managed.agents).sort(), [...Object.keys(ROLES), 'ask'].sort());
-  for (const name of Object.keys(managed.agents)) {
-    assert.equal(managed.commands[name]?.model, undefined, `command ${name} adds no model override`);
-  }
+  assertRouter(managed);
+  assert.deepEqual(Object.keys(managed.agents).sort(), [...ROLES, 'ask'].sort());
+  const packages = managed.plugins.map((plugin) => plugin.package ?? plugin);
+  assert.equal(packages[packages.indexOf('opencode-mem@2.39.0') + 1], 'C:/ProgramData/opencode/cubeone/plugins/cubeone-router');
+  assert.equal(packages[packages.indexOf('C:/ProgramData/opencode/cubeone/plugins/cubeone-router') + 1],
+    'C:/ProgramData/opencode/cubeone/plugins/cubeone-sale');
 });
 
-test('managed config: every variant of Auto repeats the EU and ZDR body with only the cost tier changed', () => {
-  const auto = managed.providers['openrouter-zdr'].models[AUTO];
-  assert.deepEqual(auto.variants.map((variant) => variant.id), ['balanced', 'cost', 'intelligence']);
-  const [first] = bodies(auto);
-  for (const body of bodies(auto)) {
-    assert.deepEqual(body.plugins[0].allowed_models, first.plugins[0].allowed_models);
-    assert.ok(body.plugins[0].allowed_models.length > 0);
-    assert.deepEqual(body.provider, first.provider);
-    assert.equal(body.provider.zdr, true);
-    assert.equal(body.provider.data_collection, 'deny');
-    assert.equal(body.provider.allow_fallbacks, false);
-    assert.ok(body.provider.only.length > 0);
+test('managed EU aliases are pinned, SALE retains the global host and variants', () => {
+  const eu = managed.providers['openrouter-zdr'];
+  assert.equal(eu.name, 'OpenRouter (ZDR, EU)');
+  assert.equal(eu.settings.baseURL, 'https://eu.openrouter.ai/api/v1');
+  assert.deepEqual(eu.body.provider, { zdr: true, data_collection: 'deny' });
+  assert.ok(Object.keys(eu.models).length > 0);
+  for (const [id, model] of Object.entries(eu.models)) {
+    assert.ok(id.startsWith('~') && id.endsWith('-latest'), id);
+    assert.ok(model.body.provider.only.length > 0, id);
+    assert.ok(model.body.provider.only.every((tag) => /(^|[/-])eu($|[/-])|eu-west|eu-central|eu-north|(^|[/-])europe($|[/-])/.test(tag)), id);
+    assert.equal(model.body.provider.allow_fallbacks, false);
   }
-  assert.deepEqual(
-    bodies(auto).map((body) => body.plugins[0].cost_tier),
-    ['medium', 'medium', 'low', 'max'],
-  );
-  for (const variant of auto.variants) {
-    assert.equal(variant.body.plugins[0].cost_tier, TIERS[variant.id], variant.id);
-  }
-  assert.ok(auto.capabilities.input.includes('image') && auto.capabilities.input.includes('pdf'));
+  const sale = managed.providers['openrouter-zdr-sale'];
+  assert.equal(sale.name, 'OpenRouter (ZDR, SALE)');
+  assert.equal(sale.settings.baseURL, 'https://openrouter.ai/api/v1');
+  assert.deepEqual(sale.models['openrouter/auto'].variants.map((variant) => variant.id), ['balanced', 'cost', 'intelligence']);
 });
 
-test('managed prompts equal the agent files (line endings aside) and name the Auto variants, not fixed models', () => {
+test('managed output is CRLF UTF-8 without BOM and has the generated header', () => {
+  const bytes = fs.readFileSync(managedPath);
+  assert.notDeepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  const text = bytes.toString('utf8');
+  assert.doesNotMatch(text, /(?<!\r)\n/);
+  assert.match(text, /Auto \(ZDR, SALE\) follows the discounted models/);
+  assert.match(text, /Auto \(ZDR, EU\) is the cube one router/);
+});
+
+test('managed prompts match agent files and do not describe role variants', () => {
   const lf = (text) => text.replace(/\r\n/g, '\n');
   for (const name of Object.keys(managed.agents)) {
-    const file = lf(fs.readFileSync(path.join(root, 'agents', `${name}.md`), 'utf8')).trim();
-    assert.equal(lf(managed.agents[name].system), file, name);
+    assert.equal(lf(managed.agents[name].system), lf(fs.readFileSync(path.join(root, 'agents', `${name}.md`), 'utf8')).trim(), name);
   }
-  const prompt = lf(managed.agents.orchestrator.system);
-  const expected = [
-    ['architect', 'Intelligence'],
-    ['researcher', 'Cost'],
-    ['developer', 'Balanced'],
-    ['quick', 'Cost'],
-    ['reviewer', 'Balanced'],
-  ];
-  for (const [name, variant] of expected) {
-    assert.ok(prompt.includes(`\`${name}\` (Auto (ZDR, EU), variant ${variant}`), `${name} label`);
+  const prompt = managed.agents.orchestrator.system;
+  for (const name of ROLES.filter((role) => role !== 'orchestrator')) {
+    assert.ok(prompt.includes(`\`${name}\` (Auto (ZDR, EU)`), name);
   }
-  for (const stale of ['Claude Opus', 'Claude Sonnet', 'Claude Haiku', 'GPT-6', 'zero-data-retention web search']) {
-    assert.ok(!prompt.includes(stale), `stale label ${stale}`);
-  }
-});
-test('managed config: websearch and the native search backend are unchanged', () => {
-  assert.deepEqual(managed.websearch, { provider: 'cubeone-zdr' });
-  const stt = managed.plugins.find((plugin) => plugin.package?.endsWith('cubeone-stt'));
-  assert.equal(stt.options.search, true);
-  assert.equal(stt.options.search_model, SEARCH_ALIAS);
-  assert.equal(stt.options.search_endpoint, 'azure/eu');
-  assert.equal(stt.options.model, 'mistralai/voxtral-mini-transcribe-3-0');
+  assert.doesNotMatch(prompt, /variant (Intelligence|Cost|Balanced)|cost tier/i);
 });
 
-// Plugins are found by their package folder, never by their position in the list, so a new plugin cannot break these.
-const pluginNamed = (config, name) => config.plugins.find((plugin) => (plugin.package ?? plugin).endsWith?.(`/${name}`));
-
-test('managed config: the GUI-only ssh hosts plugin is listed once, with no options, and its folder exists', () => {
-  const entries = managed.plugins.filter((plugin) => (plugin.package ?? plugin).endsWith?.('/cubeone-ssh-hosts'));
-  assert.equal(entries.length, 1);
-  assert.deepEqual(entries[0], { package: 'C:/ProgramData/opencode/cubeone/plugins/cubeone-ssh-hosts' });
-  const folder = path.join(root, 'plugins', 'cubeone-ssh-hosts');
-  assert.ok(fs.existsSync(path.join(folder, 'gui-experimental.cjs')));
-  assert.equal(fs.existsSync(path.join(folder, 'server.js')), false, 'the plugin has no server part');
-});
-
-test('generator: writes the same ssh hosts plugin entry as the committed managed config', { skip }, () => {
-  const result = run(fixture());
-  assert.equal(result.status, 0, result.output);
-  assert.deepEqual(pluginNamed(result.config, 'cubeone-ssh-hosts'), pluginNamed(managed, 'cubeone-ssh-hosts'));
-  assert.deepEqual(
-    result.config.plugins.map((plugin) => (plugin.package ?? plugin)).filter((name) => name.includes('/cubeone/plugins/')).sort(),
-    managed.plugins.map((plugin) => (plugin.package ?? plugin)).filter((name) => name.includes('/cubeone/plugins/')).sort(),
-    'the generator and the committed managed config list different cube one plugins',
-  );
-});
-
-test('memory seed: Auto at the cost tier on the managed provider', () => {
-  assert.equal(memory.opencodeProvider, 'openrouter-zdr');
+test('memory seed uses the router without a variant', () => {
+  assert.equal(memory.opencodeProvider, ROUTER);
   assert.equal(memory.opencodeModel, AUTO);
-  assert.equal(memory.opencodeVariant, 'cost');
-  const auto = managed.providers[memory.opencodeProvider].models[memory.opencodeModel];
-  assert.ok(auto.variants.some((variant) => variant.id === memory.opencodeVariant));
+  assert.equal(memory.opencodeVariant, undefined);
 });
 
-test('generator: default model and roles come out as Auto with the role variants', { skip }, () => {
-  const result = run(fixture());
+test('managed web search and dictation use the EU endpoint', () => {
+  assert.deepEqual(managed.websearch, { provider: 'cubeone-zdr' });
+  const stt = pluginNamed(managed, 'cubeone-stt');
+  assert.deepEqual(stt.options, { endpoint: 'https://eu.openrouter.ai/api/v1', model: 'mistralai/voxtral-mini-transcribe-3-0',
+    search: true, search_model: SEARCH_ALIAS, search_endpoint: 'azure/eu' });
+});
+
+test('generator emits router and only EU-pinned aliases, skipping non-EU and concrete ids', { skip }, () => {
+  const data = fixture();
+  data.catalog.push(catalogEntry('vendor/concrete', ['text']));
+  data.endpoints.push(endpoint('vendor/concrete', 'vendor/eu'));
+  const result = run(data, { nonAlias: true });
   assert.equal(result.status, 0, result.output);
   assertRoles(result.config);
-  assert.deepEqual(result.config.agents.researcher.model, { providerID: 'openrouter-zdr', model: AUTO, variant: 'cost' });
+  assertRouter(result.config);
+  const models = result.config.providers['openrouter-zdr'].models;
+  assert.deepEqual(Object.keys(models), [SONNET_ALIAS, SEARCH_ALIAS]);
+  assert.deepEqual(models[SONNET_ALIAS].body.provider.only, ['amazon-bedrock/eu-west-1']);
+  assert.deepEqual(models[SEARCH_ALIAS].body.provider.only, ['azure/eu']);
+  assert.ok(result.output.includes(`${US_ALIAS} (${US_MODEL}) has no strict ZDR EU endpoint`));
+  assert.ok(result.output.includes('vendor/concrete is not a latest alias and was skipped'));
 });
 
-test('generator: Auto is limited to EU models with image and PDF input and every variant repeats that limit', { skip }, () => {
-  const result = run(fixture());
-  assert.equal(result.status, 0, result.output);
-  const auto = result.config.providers['openrouter-zdr'].models[AUTO];
-  for (const body of bodies(auto)) {
-    assert.deepEqual([...body.plugins[0].allowed_models].sort(), [EU_MODEL, SEARCH_MODEL].sort());
-    assert.ok(!body.plugins[0].allowed_models.includes(US_ONLY_MODEL), 'a model without an EU endpoint is not widened in');
-    assert.deepEqual([...body.provider.only].sort(), ['azure/eu', 'mistral/eu']);
-    assert.equal(body.provider.zdr, true);
-    assert.equal(body.provider.data_collection, 'deny');
-    assert.equal(body.provider.allow_fallbacks, false);
-    assert.equal(body.provider.sort, 'price');
-  }
-  assert.deepEqual(
-    auto.variants.map((variant) => [variant.id, variant.body.plugins[0].cost_tier]),
-    [['balanced', 'medium'], ['cost', 'low'], ['intelligence', 'max']],
-  );
-  assert.equal(result.config.providers['openrouter-zdr'].body.provider.zdr, true);
-});
-
-test('generator: the native search backend does not depend on the chat model of the researcher', { skip }, () => {
-  const result = run(fixture());
-  assert.equal(result.status, 0, result.output);
-  const stt = result.config.plugins.find((plugin) => plugin.package.endsWith('cubeone-stt'));
-  assert.deepEqual(
-    { search: stt.options.search, model: stt.options.search_model, endpoint: stt.options.search_endpoint },
-    { search: true, model: SEARCH_ALIAS, endpoint: 'azure/eu' },
-  );
-  assert.deepEqual(result.config.websearch, { provider: 'cubeone-zdr' });
-  assert.notEqual(result.config.agents.researcher.model.model, SEARCH_ALIAS);
-});
-
-test('generator: without native search the researcher is dropped and the other roles stay on Auto', { skip }, () => {
+test('separate EU endpoints drive aliases and search while global endpoints drive SALE', { skip }, () => {
   const data = fixture();
-  data.endpoints = data.endpoints.filter((entry) => entry.model_id !== SEARCH_MODEL);
+  data.euEndpoints = data.endpoints.filter((entry) => entry.model_id !== SALE_MODEL);
+  data.endpoints = [endpoint(SALE_MODEL, 'vendor/us'), endpoint(SEARCH_MODEL, 'azure')];
+  const result = run(data);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(result.config.providers['openrouter-zdr'].models[SEARCH_ALIAS].body.provider.only, ['azure/eu']);
+  assert.deepEqual(result.config.websearch, { provider: 'cubeone-zdr' });
+  const sale = result.config.providers['openrouter-zdr-sale'].models['openrouter/auto'];
+  assert.deepEqual(sale.body.plugins[0].allowed_models, [SALE_MODEL]);
+});
+
+test('missing native EU search drops researcher without changing the router', { skip }, () => {
+  const data = fixture();
+  data.euEndpoints = data.endpoints.map((entry) => ({ ...entry, native_tools: undefined }));
   const result = run(data);
   assert.equal(result.status, 0, result.output);
   assert.equal(result.config.agents.researcher, undefined);
   assert.equal(result.config.websearch, false);
-  assert.equal(result.config.agents.developer.model.model, AUTO);
+  assert.deepEqual(result.config.agents.developer.model, { providerID: ROUTER, model: AUTO });
+  assert.ok(!result.config.agents.orchestrator.permissions.some((rule) => rule.resource === 'researcher'));
 });
 
-const failClosed = [
-  ['the router is missing from the catalog', (data) => {
-    data.catalog = data.catalog.filter((entry) => entry.id !== AUTO);
-  }],
-  ['no model has an EU endpoint', (data) => {
-    data.endpoints = data.endpoints.map((entry) => ({ ...entry, tag: 'vendor/us' }));
-  }],
-  ['the only EU models take no PDF', (data) => {
-    data.catalog = data.catalog.map((entry) => ({ ...entry, architecture: { input_modalities: ['text', 'image'] } }));
-  }],
-  ['the only EU models take no image', (data) => {
-    data.catalog = data.catalog.map((entry) => ({ ...entry, architecture: { input_modalities: ['text', 'file'] } }));
-  }],
-  ['the EU endpoints keep Safety Retention', (data) => {
-    data.endpoints = data.endpoints.map((entry) => ({ ...entry, safety_retention: true }));
-  }],
-  ['the EU endpoints have no tool support', (data) => {
-    data.endpoints = data.endpoints.map((entry) => ({ ...entry, supported_parameters: ['temperature'] }));
-  }],
-];
-for (const [name, change] of failClosed) {
-  test(`generator fails closed and writes nothing when ${name}`, { skip }, () => {
-    const data = fixture();
-    change(data);
-    const result = run(data);
-    assert.notEqual(result.status, 0, 'the run must fail');
-    assert.ok(result.untouched, 'no config may be written');
-    assert.ok(result.output.includes('could not be built'), result.output);
-  });
-}
-
-test('generator never falls back to the old Sonnet alias or to SALE when Auto is missing', { skip }, () => {
+test('missing search alias drops researcher even when another EU model is available', { skip }, () => {
   const data = fixture();
-  data.catalog.push(
-    catalogEntry('~anthropic/claude-sonnet-latest', ['text', 'image', 'file'], { alias_target: { slug: 'anthropic/claude-sonnet-5.5' } }),
-    catalogEntry('anthropic/claude-sonnet-5.5', ['text', 'image', 'file']),
-  );
-  data.endpoints.push(endpoint('anthropic/claude-sonnet-5.5', 'amazon-bedrock/eu-west-1'));
-  data.catalog = data.catalog.filter((entry) => entry.id !== AUTO);
+  data.catalog = data.catalog.filter((model) => model.id !== SEARCH_ALIAS);
+  const result = run(data);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.config.agents.researcher, undefined);
+  assert.equal(result.config.websearch, false);
+});
+
+test('EU pins prefer full precision and price only the permitted endpoints', { skip }, () => {
+  const data = fixture();
+  data.endpoints.push(endpoint(SONNET, 'vendor/eu/fp8', {
+    pricing: { prompt: '0.0000001', completion: '0.0000001' },
+  }));
+  data.endpoints.push(endpoint(SONNET, 'vendor/eu', {
+    safety_retention: true, pricing: { prompt: '0.0000001', completion: '0.0000001' },
+  }));
+  const result = run(data);
+  assert.equal(result.status, 0, result.output);
+  const model = result.config.providers['openrouter-zdr'].models[SONNET_ALIAS];
+  assert.deepEqual(model.body.provider.only, ['amazon-bedrock/eu-west-1']);
+  assert.deepEqual(model.cost, { input: 1, output: 2 });
+});
+
+test('an empty EU list fails closed even when the global list contains EU endpoints', { skip }, () => {
+  const data = fixture();
+  data.euEndpoints = [];
   const result = run(data);
   assert.notEqual(result.status, 0);
   assert.ok(result.untouched);
 });
+
+for (const [name, change] of [
+  ['no EU endpoint', (data) => { data.endpoints = data.endpoints.map((entry) => ({ ...entry, tag: 'vendor/us' })); }],
+  ['all EU endpoints keep safety retention', (data) => { data.endpoints = data.endpoints.map((entry) => ({ ...entry, safety_retention: true })); }],
+  ['all EU endpoints lack tools', (data) => { data.endpoints = data.endpoints.map((entry) => ({ ...entry, supported_parameters: [] })); }],
+]) {
+  test(`generator fails closed without writing when ${name}`, { skip }, () => {
+    const data = fixture();
+    change(data);
+    const result = run(data);
+    assert.notEqual(result.status, 0);
+    assert.ok(result.untouched);
+    assert.ok(result.output.includes('No curated EU model could be built'), result.output);
+  });
+}

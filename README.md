@@ -45,7 +45,7 @@ wiki page.
 
 `bucket/opencode-desktop.json` installs only the OpenCode Desktop app and CLI from opencode.ai (version in the manifest).
 `bucket/opencode-cubeone.json` depends on `opencode-desktop` and independently versions the cube one configuration
-(version 1.1.30) from `files/opencode-cubeone-1.1.30.zip`. The ZIP root contains the installer, `managed`, `user`
+(version 1.1.31) from `files/opencode-cubeone-1.1.31.zip`. The ZIP root contains the installer, `managed`, `user`
 and `plugins`, without a `cubeone` subdirectory. Existing installer sync functions are reused.
 Published zips are immutable: every change of the scripts, rules, plugins or configuration needs a new version.
 
@@ -53,7 +53,10 @@ ZIP 1.1.28 adds native-request enforcement of the EU/ZDR inference restrictions 
 ZIP 1.1.29 adds the `cubeone-router` plugin (0.1.1) and the `cubeone-router` provider with `cubeone/auto-eu`
 (key from `MODEL_ROUTER_KEY`, identity from `CUBEONE_PRINCIPAL`).
 ZIP 1.1.30 removes that provider and the plugin entry from the configuration again, so the model list keeps only
-`Auto (ZDR, EU)` and `Auto (ZDR, SALE)`; the plugin files stay in the package unused. Each SHA-256 is recorded in the configuration
+`Auto (ZDR, EU)` and `Auto (ZDR, SALE)`; the plugin files stay in the package unused.
+ZIP 1.1.31 makes **Auto (ZDR, EU)** the `cubeone-router` model (plugin 0.1.2, no variants) and default of every role.
+The provider `OpenRouter (ZDR, EU)` uses `https://eu.openrouter.ai/api/v1` and keeps only the Latest aliases with an
+EU endpoint. Each SHA-256 is recorded in the configuration
 manifest; unchanged production dependencies are retained.
 The strict installer checks the actual managed file list and contents before confirming success.
 Desktop updates neither run that installer nor change machine or personal configuration.
@@ -285,44 +288,25 @@ $source = scoop prefix opencode-cubeone
 
 ### Models and agent roles
 
-The default model and the model of every role is **Auto (ZDR, EU)**: `openrouter-zdr/openrouter/auto`. This is the
-existing global OpenRouter Auto router, and the request still goes through OpenRouter's global request handling.
-**This is not end-to-end EU data residency.** What the configuration pins is the inference: the router may only
-choose models on its allow-list that take image and PDF input, and the request carries `zdr: true`,
-`data_collection: deny`, an `only` list of EU endpoints and `allow_fallbacks: false`. These settings are unchanged
-by the role mapping and the variants do not widen them. The root model has no variant and behaves like `balanced`.
-A role picks only the variant, which is the cost tier of the router:
+The default model and the model of every role is **Auto (ZDR, EU)**: `cubeone-router/cubeone/auto-eu`,
+served by the cube one router at `https://router.cubeone.de/v1`. The `orchestrator`, `architect`, `researcher`,
+`developer`, `quick` and `reviewer` roles all use its default, without variants or cost tiers; `ask` inherits the
+current model. The `cubeone-router` plugin applies the request limits and identity. Set `MODEL_ROUTER_KEY` in the
+machine environment and `CUBEONE_PRINCIPAL` for each user, as described above. The router chooses the model; the
+roles do not have fixed model prices.
 
-| Role | Variant | Cost tier |
-| --- | --- | --- |
-| `orchestrator`, `architect` | `intelligence` | max |
-| `developer`, `reviewer` | `balanced` | medium |
-| `quick`, `researcher` | `cost` | low |
-| `ask` | none, inherits the current model | |
+The separate **OpenRouter (ZDR, EU)** provider uses `https://eu.openrouter.ai/api/v1`. It offers only curated
+OpenRouter `~...-latest` aliases with strict ZDR, tool-capable EU endpoints. Each has an `only` pin, denied data
+collection and disabled fallbacks. The generator skips concrete ids and aliases without an eligible EU endpoint
+with a warning; it stops without writing if none remain. The global catalog supplies alias metadata because the
+EU catalog does not list those aliases; the EU ZDR endpoint list supplies the pins and native search check.
+Offline tests can use `-CatalogFile` and `-ZdrEndpointsFile`; `-EuZdrEndpointsFile` supplies a separate EU list,
+or the global fixture is reused if it is omitted.
 
-The router decides per request which allowed model answers, so a role has no fixed model and no fixed price. The
-variants set the `cost_tier` band (`low`, `medium`, `max`); they are not token prices. The price depends on the
-model that was chosen; the per-model prices stay in the generated configuration. Every
-variant repeats the allow-list and the EU/ZDR routing, because OpenCode replaces arrays instead of merging them.
-The role prompts and permissions did not change. If Auto (ZDR, EU) cannot be built, for example because the
-router or every EU image/PDF model is missing from the catalog, `Update-OpenCodeModels.ps1` stops and writes no
-file. It does not fall back to another model, to SALE or to a non-EU endpoint.
-
-The plugin `cubeone-auto-pin` enforces the regional EU inference restrictions at the native V2 HTTP request
-boundary, including the first Auto request. It does not move the original Auto router to the regional host:
-`openrouter/auto` is only available on the global host, which the workspace/key guardrail must allow. A bare
-`azure` endpoint or a US deployment is not an EU endpoint. ZDR, denied data collection and disabled provider
-fallbacks remain mandatory. A missing or overridden provider block must not silently permit US inference.
-
-The first model the router reports is stored per session, and later chat/compaction requests use that model
-when it is still on the request's allowed model list. EU enforcement must not depend on a pin already existing.
-A new session can choose a different model, but cannot widen the EU restriction. Only the `openrouter-zdr`
-provider is in scope; the separate SALE provider is unchanged. Local native Request/hook tests check the wire
-policy. One small real Auto request on 2026-12-03 selected GPT-6.1 Terra on Azure, returned six output tokens and
-cost USD 0.000048. The generation API and account logs confirm Azure but expose no deployment-region proof for
-this generation. `data_region: global` identifies OpenRouter's processing region, not Azure's inference location.
-An EU label in the account is therefore **not verified**. The regional policy is enforced in the request, not
-proved from the response. No additional trace forwarding or I/O logging was enabled.
+**Auto (ZDR, SALE)** remains `openrouter-zdr-sale/openrouter/auto` on the global OpenRouter host, with its
+balanced, cost and intelligence variants. Its eligible model list comes from the global catalog and ZDR endpoint
+list, and `cubeone-sale` narrows it to the discounted models. The `cubeone-auto-pin` plugin still ships in the
+package but is not loaded by the managed configuration.
 
 Web search and dictation are separate: native search stays on its pinned Luna model at the `azure/eu` endpoint and
 dictation on Voxtral. Neither depends on the model of `researcher`. The Zero Data Retention and EU guarantees above
@@ -330,9 +314,9 @@ cover model inference only. The native web search is an OpenRouter server tool (
 **not** guaranteed to be EU-only or Zero Data Retention. The description "zero-data-retention web search" of the
 `researcher` agent therefore does not extend to the search backend.
 
-The memory plugin seed `user\opencode-mem.jsonc` uses Auto at variant `cost` (`opencodeProvider`,
-`opencodeModel`, `opencodeVariant`). The file is created once and never overwritten, so existing installations
-keep their values; a user can change these three keys by hand. There is no migration.
+The memory plugin seed `user\opencode-mem.jsonc` uses the cube one router (`opencodeProvider` and
+`opencodeModel`) without a variant. The file is created once and never overwritten, so existing installations
+keep their values; users can change these keys by hand. There is no migration.
 
 ### Tests
 

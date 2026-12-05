@@ -486,6 +486,18 @@ function Install-UserConfiguration {
         Copy-Item -LiteralPath $memorySource -Destination $memoryTarget
         Write-Host "Local memory settings written to $memoryTarget" -ForegroundColor Green
     }
+    elseif (Test-Path -LiteralPath $memoryTarget) {
+        # Earlier packages seeded OpenRouter's auto router, which no longer exists on the EU provider.
+        # Only that exact seed is moved to the cube one router; any other choice stays untouched.
+        $memoryText = [System.IO.File]::ReadAllText($memoryTarget)
+        $oldSeed = '"opencodeProvider":\s*"openrouter-zdr",(\s*)"opencodeModel":\s*"openrouter/auto",\s*"opencodeVariant":\s*"cost",'
+        if ($memoryText -match $oldSeed) {
+            $newSeed = '"opencodeProvider": "cubeone-router",$1"opencodeModel": "cubeone/auto-eu",'
+            $memoryText = $memoryText -replace $oldSeed, $newSeed
+            [System.IO.File]::WriteAllText($memoryTarget, $memoryText, (New-Object System.Text.UTF8Encoding $false))
+            Write-Host "Local memory settings moved to the cube one router: $memoryTarget" -ForegroundColor Green
+        }
+    }
 }
 
 function Get-CurrentIdentitySid {

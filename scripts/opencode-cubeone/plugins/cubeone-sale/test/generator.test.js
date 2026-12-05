@@ -41,13 +41,12 @@ function zdrEndpoint(model, overrides = {}) {
   }
 }
 
-/** The always-needed part: the default alias with an EU endpoint, the router, and optional extras. */
+/** The always-needed part: a curated alias with an EU endpoint and optional extras. */
 function baseData({ saleCatalog, saleEndpoints, catalogExtra = [], endpointExtra = [] }) {
   return {
     catalog: [
       catalogEntry(ALIAS, ["text", "image", "file"], { alias_target: { slug: SONNET }, name: "Anthropic: Claude Sonnet Latest" }),
       catalogEntry(SONNET, ["text", "image", "file"], { name: "Anthropic: Claude Sonnet 5.5" }),
-      catalogEntry("openrouter/auto", ["text"], { name: "Auto Router" }),
       ...saleCatalog,
       ...catalogExtra,
     ],
@@ -168,7 +167,7 @@ test("with no eligible SALE model the entry is skipped and the run still succeed
   const { config, output } = generate(baseData({ saleCatalog: SALE_ALLOWED.map((id) => catalogEntry(id)), saleEndpoints: [] }))
   assert.deepEqual(config.providers["openrouter-zdr-sale"].models, {})
   assert.ok(output.includes("Auto (ZDR, SALE) was skipped"))
-  assert.ok(config.providers["openrouter-zdr"].models["openrouter/auto"], "the EU entry is not affected")
+  assert.ok(config.providers["cubeone-router"].models["cubeone/auto-eu"], "the EU router is not affected")
 })
 
 test("SALE does not advertise PDF input even when the catalog reports file input, EU keeps it", { skip }, () => {
@@ -178,8 +177,8 @@ test("SALE does not advertise PDF input even when the catalog reports file input
   const sale = saleEntry(config)
   assert.deepEqual(sale.capabilities.input, ["text", "image"])
   assert.deepEqual(sale.modalities.input, ["text", "image"])
-  const eu = config.providers["openrouter-zdr"].models["openrouter/auto"]
+  const eu = config.providers["cubeone-router"].models["cubeone/auto-eu"]
   assert.deepEqual(eu.capabilities.input, ["text", "image", "pdf"])
-  assert.deepEqual(eu.body.plugins[0].allowed_models, [SONNET])
-  assert.deepEqual(eu.body.provider.only, ["amazon-bedrock/eu-west-1"])
+  assert.equal(eu.variants, undefined)
+  assert.deepEqual(config.providers["openrouter-zdr"].models[ALIAS].body.provider.only, ["amazon-bedrock/eu-west-1"])
 })

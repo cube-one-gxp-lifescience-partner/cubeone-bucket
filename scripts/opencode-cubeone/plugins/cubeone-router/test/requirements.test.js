@@ -38,6 +38,21 @@ test('all request kinds are isolated correctly and unsupported fields are remove
   }
 });
 
+test('tool parameter schemas lose only the JSON Schema dialect marker', async () => {
+  const parameters = { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', properties: { a: { type: 'string' } } };
+  const tools = [
+    { type: 'function', function: { name: 'one', strict: false, parameters } },
+    { type: 'function', function: { name: 'two', parameters: { type: 'object' } } },
+  ];
+  const result = await router().prepare('ses_123', req({ ...body, tools }));
+  const sent = await result.json();
+  assert.deepEqual(sent.tools, [
+    { type: 'function', function: { name: 'one', strict: false, parameters: { type: 'object', properties: { a: { type: 'string' } } } } },
+    tools[1],
+  ]);
+  await assert.rejects(router().prepare('ses_123', req({ ...body, tools: {} })));
+});
+
 test('stream tools and finish are not exposed before a complete DONE event', async () => {
   const instance = router();
   let controller;

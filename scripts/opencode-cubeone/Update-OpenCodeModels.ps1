@@ -4,20 +4,13 @@
     Regenerates managed\opencode.jsonc from the curated model list and the live OpenRouter catalog.
 
 .DESCRIPTION
-    A model is only written when OpenRouter lists at least one Zero Data Retention endpoint for it that
-    supports tool calls and does not rely on Safety Retention. Models that lost such an endpoint are
-    dropped with a warning, so the managed config never offers a model that the ZDR routing would reject.
-    Where such an endpoint is in Europe, the model is pinned to those endpoints and its price is the
-    price of the cheapest one among them. A model without a European endpoint keeps OpenRouter's
-    published price and is not region-pinned.
-    A curated id that starts with ~ is an OpenRouter latest alias. The request keeps that alias, so a
-    new release is picked up without editing this list. Zero Data Retention, the EU pin and the price
-    are taken from the concrete model the alias points at today. Auto's allow-list stays on those
-    concrete ids, because the router matches concrete slugs, not aliases.
-    The default model and the model of every role is Auto (ZDR, EU). A role only picks the variant (cost tier):
-    orchestrator and architect intelligence, developer and reviewer balanced, quick and researcher cost. Ask has
-    no model and inherits the current one. If Auto (ZDR, EU) cannot be built, the script stops without
-    writing a file.
+    Only curated OpenRouter latest aliases with a strict ZDR endpoint supporting tools in Europe are
+    written. Non-alias ids and models without an EU endpoint are skipped with a warning. The request
+    keeps the alias; its pin and price come from the concrete model the alias points at today.
+    Auto (ZDR, EU) is the cube one router and is the default model for every role, without variants.
+    Ask inherits the current model. If no curated EU model can be built, no file is written.
+    CatalogFile and ZdrEndpointsFile replace the global responses for offline tests. EuZdrEndpointsFile
+    replaces the EU response; if omitted with ZdrEndpointsFile, the same fixture is used for both.
 #>
 [CmdletBinding()]
 param(
@@ -26,40 +19,19 @@ param(
     # Read the catalog and the ZDR endpoint list from JSON files (the {"data": [...]} body of the OpenRouter
     # responses) instead of the network. Meant for tests with synthetic data.
     [string]$CatalogFile,
-    [string]$ZdrEndpointsFile
+    [string]$ZdrEndpointsFile,
+    [string]$EuZdrEndpointsFile
 )
 
 $ErrorActionPreference = 'Stop'
 
 $ProviderId = 'openrouter-zdr'
-# OpenRouter's own router model. Not a real model, so it never appears on the ZDR endpoints list;
-# it inherits the provider's zdr=true/data_collection=deny and is additionally pinned with an
-# allowed_models allowlist (set below, after $CuratedModels is resolved) so it can only ever land
-# on one of our vetted ZDR models, never on an unreviewed sibling model from the same provider.
-$AutoRouterModel = 'openrouter/auto'
-# Auto (ZDR, EU) is the default model and the model of every role. A role picks only the variant, which is the
-# cost tier: cost = low, balanced = medium, intelligence = max. Auto is created further down; the run fails
-# there when it could not be built, so no role silently ends up on another model, on SALE or on a non-EU endpoint.
-# The root model has no variant: it is the untouched default body, which matches balanced (medium).
-$DefaultModel = $AutoRouterModel
-# OpenCode sends the model key to OpenRouter as the model id. A second key on the EU provider would also be
-# openrouter/auto, so SALE gets its own provider with the same key and the same ZDR settings.
+$RouterProviderId = 'cubeone-router'
+$RouterModelKey = 'cubeone/auto-eu'
+# SALE uses OpenRouter's global Auto router on its own provider.
 $SaleProviderId = 'openrouter-zdr-sale'
 $SaleModelKey = 'openrouter/auto'
 $saleModels = [ordered]@{}
-# Auto may only route to models that can read screenshots. These are concrete OpenRouter slugs, because the
-# router matches slugs and not aliases. The lists only ever narrow what OpenRouter reports: a model that is not
-# listed here is never offered, and an empty result skips the Auto entry instead of falling back to every model.
-# Auto (ZDR, EU): EU endpoint plus image and PDF input.
-$AutoEuModels = @(
-    'anthropic/claude-haiku-5.5'
-    'anthropic/claude-opus-5.5'
-    'anthropic/claude-sonnet-5.5'
-    'mistralai/mistral-medium-3-5'
-    'openai/gpt-6-luna'
-    'openai/gpt-6.1-sol'
-    'openai/gpt-6.1-terra'
-)
 # Auto (ZDR, SALE): image input. All of them are baked in; cubeone-sale narrows them to the discounted ones.
 # Mirrored in plugins\cubeone-sale\sale.js, which a test compares against this list.
 $AutoSaleModels = @(
@@ -77,10 +49,7 @@ $AutoSaleModels = @(
     'xiaomi/mimo-v2.6-pro'
     'z-ai/glm-5.3-flash'
 )
-# ~author/family-latest follows the newest model of that family. Families without such an alias, and
-# Kimi, stay on a concrete id: ~moonshotai/kimi-latest currently points at kimi-k3, which is older
-# than kimi-k3.1-pro. ~deepseek/deepseek-v4-flash-latest points at the older July snapshot, so the
-# flash line uses ~deepseek/deepseek-flash-latest.
+# Only latest aliases with an eligible EU endpoint are offered on OpenRouter (ZDR, EU).
 $CuratedModels = @(
     '~anthropic/claude-opus-latest'
     '~anthropic/claude-sonnet-latest'
@@ -88,17 +57,7 @@ $CuratedModels = @(
     '~openai/gpt-sol-latest'
     '~openai/gpt-terra-latest'
     '~openai/gpt-luna-latest'
-    '~x-ai/grok-latest'
-    'mistralai/mistral-large-4-0'
-    'mistralai/mistral-medium-3-5'
-    'mistralai/mistral-small-2603'
-    '~deepseek/deepseek-pro-latest'
-    '~deepseek/deepseek-flash-latest'
-    'moonshotai/kimi-k3.1-pro'
     '~z-ai/glm-latest'
-    'qwen/qwen3.8-2.4t-a95b'
-    'qwen/qwen3.8-27b'
-    'minimax/minimax-m3.1-flash'
 )
 
 # Web search runs as the provider's native search on one pinned ZDR endpoint. OpenRouter's own
@@ -136,8 +95,7 @@ $Agents = [ordered]@{
         )
     }
     orchestrator = [ordered]@{
-        model       = $AutoRouterModel
-        variant     = 'intelligence'
+        model       = $RouterModelKey
         mode        = 'primary'
         description = 'Plans large software projects from requirements and coordinates subagents on other models. Edits nothing before the plan is approved.'
         permissions = @(
@@ -150,16 +108,14 @@ $Agents = [ordered]@{
         )
     }
     architect    = [ordered]@{
-        model       = $AutoRouterModel
-        variant     = 'intelligence'
+        model       = $RouterModelKey
         mode        = 'subagent'
         description = 'Design, interfaces, data models and trade-offs for one question. Read-only.'
         permissions = $ReadOnly
     }
     researcher   = [ordered]@{
         # The chat model is independent of $SearchModel, which only serves the native web search backend.
-        model       = $AutoRouterModel
-        variant     = 'cost'
+        model       = $RouterModelKey
         mode        = 'subagent'
         description = 'Current external facts with sources via zero-data-retention web search. Read-only.'
         permissions = @(
@@ -172,8 +128,7 @@ $Agents = [ordered]@{
         )
     }
     developer    = [ordered]@{
-        model       = $AutoRouterModel
-        variant     = 'balanced'
+        model       = $RouterModelKey
         mode        = 'subagent'
         description = 'Implements one work package of an approved plan, including its tests.'
         permissions = @(
@@ -182,8 +137,7 @@ $Agents = [ordered]@{
         )
     }
     quick        = [ordered]@{
-        model       = $AutoRouterModel
-        variant     = 'cost'
+        model       = $RouterModelKey
         mode        = 'subagent'
         description = 'Small mechanical changes: renames, boilerplate, formatting, simple tests.'
         permissions = @(
@@ -192,8 +146,7 @@ $Agents = [ordered]@{
         )
     }
     reviewer     = [ordered]@{
-        model       = $AutoRouterModel
-        variant     = 'balanced'
+        model       = $RouterModelKey
         mode        = 'subagent'
         description = 'Independent review of a finished work package against the plan; runs tests and the build. Read-only.'
         permissions = $ReadOnly
@@ -224,6 +177,7 @@ if ($CatalogFile) {
     $catalog = (Get-Content -LiteralPath $CatalogFile -Raw -Encoding utf8 | ConvertFrom-Json).data
 }
 else {
+    # The EU catalog does not list latest aliases; global metadata is needed for alias resolution and SALE.
     $catalog = (Invoke-RestMethod -Uri 'https://openrouter.ai/api/v1/models' -Headers $headers).data
 }
 if ($ZdrEndpointsFile) {
@@ -232,10 +186,23 @@ if ($ZdrEndpointsFile) {
 else {
     $zdrEndpoints = (Invoke-RestMethod -Uri 'https://openrouter.ai/api/v1/endpoints/zdr' -Headers $headers).data
 }
+if ($EuZdrEndpointsFile) {
+    $euZdrEndpoints = (Get-Content -LiteralPath $EuZdrEndpointsFile -Raw -Encoding utf8 | ConvertFrom-Json).data
+}
+elseif ($ZdrEndpointsFile) {
+    $euZdrEndpoints = $zdrEndpoints
+}
+else {
+    $euZdrEndpoints = (Invoke-RestMethod -Uri 'https://eu.openrouter.ai/api/v1/endpoints/zdr' -Headers $headers).data
+}
 
 $models = [ordered]@{}
 $concreteOf = @{}
 foreach ($id in $CuratedModels) {
+    if (-not $id.StartsWith('~')) {
+        Write-Warning "$id is not a latest alias and was skipped."
+        continue
+    }
     $model = $catalog | Where-Object { $_.id -eq $id } | Select-Object -First 1
     if (-not $model) {
         Write-Warning "$id is no longer in the OpenRouter catalog and was skipped."
@@ -246,11 +213,17 @@ foreach ($id in $CuratedModels) {
     $concreteOf[$id] = $concrete
     $served = if ($concrete -eq $id) { $model } else { $catalog | Where-Object { $_.id -eq $concrete } | Select-Object -First 1 }
     if (-not $served) { $served = $model }
-    $endpoints = @($zdrEndpoints | Where-Object {
+    $endpoints = @($euZdrEndpoints | Where-Object {
             $_.model_id -eq $concrete -and -not $_.safety_retention -and ($_.supported_parameters -contains 'tools')
         })
     if ($endpoints.Count -eq 0) {
         Write-Warning "$id ($concrete) has no strict ZDR endpoint with tool support and was skipped."
+        continue
+    }
+
+    $eu = @($endpoints | Where-Object { Test-EuTag $_.tag })
+    if ($eu.Count -eq 0) {
+        Write-Warning "$id ($concrete) has no strict ZDR EU endpoint with tool support and was skipped."
         continue
     }
 
@@ -281,142 +254,32 @@ foreach ($id in $CuratedModels) {
 
     # A full-precision EU endpoint wins over a quantized one. The shown price is the cheapest
     # endpoint the pin still allows, because the request sorts by price inside that set.
-    $eu = @($endpoints | Where-Object { Test-EuTag $_.tag })
-    $pricedFrom = $endpoints
     $entry = [ordered]@{
         name         = ($model.name -replace '^[^:]+:\s*', '')
         modalities   = [ordered]@{ input = @($modalities); output = @('text') }
         capabilities = $capabilities
         limit        = [ordered]@{ context = [int]$served.context_length; output = $output }
     }
-    if ($eu.Count -gt 0) {
-        $full = @($eu | Where-Object { -not (Test-QuantizedEndpoint $_) })
-        $pinned = if ($full.Count -gt 0) { $full } else { $eu }
-        $pricedFrom = $pinned
-        $entry.body = [ordered]@{
-            provider = [ordered]@{
-                zdr              = $true
-                data_collection  = 'deny'
-                only             = @($pinned | ForEach-Object tag | Sort-Object -Unique)
-                allow_fallbacks  = $false
-                sort             = 'price'
-            }
+    $full = @($eu | Where-Object { -not (Test-QuantizedEndpoint $_) })
+    $pinned = if ($full.Count -gt 0) { $full } else { $eu }
+    $entry.body = [ordered]@{
+        provider = [ordered]@{
+            zdr             = $true
+            data_collection = 'deny'
+            only            = @($pinned | ForEach-Object tag | Sort-Object -Unique)
+            allow_fallbacks = $false
+            sort            = 'price'
         }
     }
-    if ($eu.Count -gt 0) {
-        $entry.cost = Get-MillionTokenPrice (Select-CheapestEndpoint $pricedFrom)
-    }
-    else {
-        $entry.cost = [ordered]@{
-            input  = [math]::Round([double]$served.pricing.prompt * 1e6, 4)
-            output = [math]::Round([double]$served.pricing.completion * 1e6, 4)
-        }
-    }
+    $entry.cost = Get-MillionTokenPrice (Select-CheapestEndpoint $pinned)
     $models[$id] = $entry
-    $where = if ($eu.Count -gt 0) { ($entry.body.provider.only -join ',') } else { 'zdr' }
+    $where = $entry.body.provider.only -join ','
     Write-Host ("{0}  ->  {1}  {2}/{3}  {4}" -f $id, $concrete, $entry.cost.input, $entry.cost.output, $where)
 }
 
-$autoRouter = $catalog | Where-Object { $_.id -eq $AutoRouterModel } | Select-Object -First 1
-# Auto is one request, so it cannot carry a different EU pin per child model.
-# It therefore only offers models that have an EU endpoint, and the request itself
-# is pinned to the union of those endpoints. The router matches concrete slugs, so the
-# allow-list is the model each alias points at today, not the alias itself.
-# On top of that only $AutoEuModels qualify, and each must take image and PDF input. An alias that now
-# points at another slug drops out here instead of widening the list.
-$euKeys = @($models.Keys | Where-Object {
-        $null -ne $models[$_].body.provider.only -and
-        $AutoEuModels -contains $concreteOf[$_] -and
-        $models[$_].modalities.input -contains 'image' -and
-        $models[$_].modalities.input -contains 'pdf'
-    })
-$euSlugs = @($euKeys | ForEach-Object { $concreteOf[$_] })
-foreach ($slug in $AutoEuModels) {
-    if ($euSlugs -notcontains $slug) {
-        Write-Warning "$slug is on the Auto (ZDR, EU) list but has no EU endpoint with image and PDF input. It was left out."
-    }
-}
-if (-not $autoRouter) {
-    Write-Warning "$AutoRouterModel is no longer in the OpenRouter catalog and was skipped."
-}
-elseif ($euKeys.Count -eq 0) {
-    Write-Warning 'No model on the Auto (ZDR, EU) list passed the check. Auto (ZDR, EU) was skipped.'
-}
-else {
-    $allowedModels = @($euSlugs | Sort-Object -Unique)
-    # The region pin stays the union over every curated model with an EU endpoint, as before the image/PDF
-    # list existed. The allow-list above is what narrows the models; the pin only limits the regions.
-    $euOnly = @($models.Keys | ForEach-Object { $models[$_].body.provider.only } | Sort-Object -Unique)
-    $autoModels = @($euKeys | ForEach-Object { $models[$_] })
-    $minContext = ($autoModels | ForEach-Object { $_.limit.context } | Measure-Object -Minimum).Minimum
-    $minOutput = ($autoModels | ForEach-Object { $_.limit.output } | Measure-Object -Minimum).Minimum
-
-    # OpenRouter cost_tier is a band: low is the cheap end, max the most capable.
-    # Each variant repeats the allow-list because OpenCode replaces arrays instead of merging them.
-    $autoBody = {
-        param([string]$Tier)
-        $body = [ordered]@{
-            plugins = @(
-                [ordered]@{
-                    id             = 'auto-router'
-                    allowed_models = @($allowedModels)
-                    cost_tier      = $Tier
-                }
-            )
-        }
-        if ($euOnly.Count -gt 0) {
-            $body.provider = [ordered]@{
-                zdr             = $true
-                data_collection = 'deny'
-                only            = @($euOnly)
-                allow_fallbacks = $false
-                sort            = 'price'
-            }
-        }
-        $body
-    }
-    # Auto may be routed to a model that can see a screenshot or a PDF. Declaring only text
-    # makes OpenCode drop the attachment and the answer says the screenshot cannot be read.
-    $autoInput = [System.Collections.Generic.List[string]]::new()
-    [void]$autoInput.Add('text')
-    foreach ($model in $autoModels) {
-        foreach ($name in @($model.modalities.input)) {
-            if (-not $autoInput.Contains([string]$name)) { [void]$autoInput.Add([string]$name) }
-        }
-    }
-    $autoModalities = @($autoInput)
-    $models[$AutoRouterModel] = [ordered]@{
-        name         = 'Auto (ZDR, EU)'
-        modalities   = [ordered]@{ input = $autoModalities; output = @('text') }
-        capabilities = [ordered]@{
-            tools  = $true
-            input  = $autoModalities
-            output = @('text')
-        }
-        limit        = [ordered]@{ context = [int]$minContext; output = [int]$minOutput }
-        body         = & $autoBody 'medium'
-        # Balanced listed first: it is also the untouched default body above, so it matches what a session
-        # gets when no variant is picked at all.
-        variants     = @(
-            [ordered]@{ id = 'balanced'; body = (& $autoBody 'medium') }
-            [ordered]@{ id = 'cost'; body = (& $autoBody 'low') }
-            [ordered]@{ id = 'intelligence'; body = (& $autoBody 'max') }
-        )
-    }
-}
-
-# The default model and every role run on Auto (ZDR, EU). Without it there is nothing safe to fall back to:
-# not the old Sonnet alias, not another provider and not SALE. The run stops instead of writing such a config.
-if (-not $models.Contains($DefaultModel)) {
-    throw "The default model $DefaultModel (Auto, ZDR, EU) could not be built: it needs the router in the catalog and an EU model with image and PDF input. No config was written."
-}
-foreach ($roleName in $Agents.Keys) {
-    $role = $Agents[$roleName]
-    if (-not $role.model) { continue }
-    $roleVariants = @($models[$role.model].variants | ForEach-Object { $_.id })
-    if (-not $models.Contains($role.model) -or $roleVariants -notcontains $role.variant) {
-        throw "Agent $roleName uses $($role.model) variant '$($role.variant)', which is not generated. No config was written."
-    }
+# A generated configuration must always offer at least one vetted EU alias.
+if ($models.Count -eq 0) {
+    throw 'No curated EU model could be built. No config was written.'
 }
 
 # Sale offers every model of $AutoSaleModels that has a strict ZDR endpoint with tool support and takes image
@@ -501,7 +364,7 @@ else {
 }
 
 $searchConcrete = if ($concreteOf.ContainsKey($SearchModel)) { $concreteOf[$SearchModel] } else { $SearchModel }
-$searchReady = @($zdrEndpoints | Where-Object {
+$searchReady = @($euZdrEndpoints | Where-Object {
         $_.model_id -eq $searchConcrete -and $_.tag -eq $SearchEndpoint -and -not $_.safety_retention -and
         $_.native_tools -and $_.native_tools.'openrouter:web_search'
     }).Count -gt 0
@@ -518,11 +381,9 @@ foreach ($name in $Agents.Keys) {
     $agentConfig[$name] = [ordered]@{}
     # Agents without a model keep the model selected in the current session.
     if ($agent.model) {
-        # No fallback: the role model was checked above and a missing one has already stopped the run.
         $agentConfig[$name].model = [ordered]@{
-            providerID = $ProviderId
+            providerID = $RouterProviderId
             model      = $agent.model
-            variant    = $agent.variant
         }
     }
     $agentConfig[$name].mode = $agent.mode
@@ -553,13 +414,31 @@ $config = [ordered]@{
     update       = 'disable'
     share        = 'disabled'
     websearch    = $(if ($searchReady) { [ordered]@{ provider = $WebSearchProvider } } else { $false })
-    model        = "$ProviderId/$DefaultModel"
+    model        = "$RouterProviderId/$RouterModelKey"
     providers    = [ordered]@{
+        $RouterProviderId = [ordered]@{
+            name     = 'cube one Router'
+            package  = '@opencode/ai/providers/openai-compatible'
+            env      = @('MODEL_ROUTER_KEY')
+            settings = [ordered]@{
+                baseURL       = 'https://router.cubeone.de/v1'
+                headerTimeout = 130000
+                chunkTimeout  = 130000
+            }
+            models   = [ordered]@{
+                $RouterModelKey = [ordered]@{
+                    name         = 'Auto (ZDR, EU)'
+                    modalities   = [ordered]@{ input = @('text', 'image', 'pdf'); output = @('text') }
+                    capabilities = [ordered]@{ tools = $true; input = @('text', 'image', 'pdf'); output = @('text') }
+                    limit        = [ordered]@{ context = 128000; output = 32000 }
+                }
+            }
+        }
         $ProviderId = [ordered]@{
-            name     = 'OpenRouter (ZDR)'
+            name     = 'OpenRouter (ZDR, EU)'
             package  = '@opencode/ai/providers/openrouter'
             env      = @('OPENROUTER_API_KEY')
-            settings = [ordered]@{ baseURL = 'https://openrouter.ai/api/v1' }
+            settings = [ordered]@{ baseURL = 'https://eu.openrouter.ai/api/v1' }
             headers  = [ordered]@{ 'HTTP-Referer' = 'https://cubeone.de'; 'X-Title' = 'OpenCode cube one' }
             body     = [ordered]@{ provider = [ordered]@{ zdr = $true; data_collection = 'deny' } }
             models   = $models
@@ -576,10 +455,12 @@ $config = [ordered]@{
     }
     policies     = @(
         [ordered]@{ action = 'provider.use'; resource = '*'; effect = 'deny' }
+        [ordered]@{ action = 'provider.use'; resource = $RouterProviderId; effect = 'allow' }
         [ordered]@{ action = 'provider.use'; resource = $ProviderId; effect = 'allow' }
         [ordered]@{ action = 'provider.use'; resource = $SaleProviderId; effect = 'allow' }
         [ordered]@{ action = 'integration.connect'; resource = '*'; effect = 'deny' }
         [ordered]@{ action = 'integration.use'; resource = '*'; effect = 'deny' }
+        [ordered]@{ action = 'integration.use'; resource = $RouterProviderId; effect = 'allow' }
         [ordered]@{ action = 'integration.use'; resource = $ProviderId; effect = 'allow' }
         [ordered]@{ action = 'integration.use'; resource = $SaleProviderId; effect = 'allow' }
         # OpenCode registers every remote MCP server with OAuth as integration mcp_<sha1>.
@@ -664,7 +545,11 @@ $config = [ordered]@{
                 rulesOptional  = '~/.config/opencode/rules/optional'
                 disabledFile   = '~/.config/opencode/vorgaben-deaktiviert.json'
                 # Models a user config adds to this provider are disabled.
-                models         = [ordered]@{ $ProviderId = @($models.Keys); $SaleProviderId = @($saleModels.Keys) }
+                models         = [ordered]@{
+                    $RouterProviderId = @($RouterModelKey)
+                    $ProviderId = @($models.Keys)
+                    $SaleProviderId = @($saleModels.Keys)
+                }
             }
         }
         [ordered]@{
@@ -688,14 +573,14 @@ $config = [ordered]@{
         }
         $ContextPruningPackage
         $MemoryPackage
+        # Applies the cube one router request limits and identity.
+        [ordered]@{
+            package = 'C:/ProgramData/opencode/cubeone/plugins/cubeone-router'
+        }
         # Narrows the SALE allow-list to the models that are discounted right now, never beyond $AutoSaleModels.
         # A V2 http.request hook on the SALE provider does that on the outgoing request.
         [ordered]@{
             package = 'C:/ProgramData/opencode/cubeone/plugins/cubeone-sale'
-        }
-        # Keeps the model the auto router picked first for the rest of the session (no provider mix in one history).
-        [ordered]@{
-            package = 'C:/ProgramData/opencode/cubeone/plugins/cubeone-auto-pin'
         }
         # Runs after DCP. Removes compact ids and the compression reminder from the text the chat shows.
         [ordered]@{
@@ -707,7 +592,9 @@ $config = [ordered]@{
 $header = @(
     '// Managed by the cubeone-bucket opencode-desktop manifest. Do not edit on the machine.'
     '// Regenerate with scripts\opencode-cubeone\Update-OpenCodeModels.ps1.'
-    "// Model list checked against https://openrouter.ai/api/v1/endpoints/zdr on $((Get-Date).ToString('yyyy-MM-dd')). EU endpoints are pinned where one exists."
+    "// Model list checked against https://eu.openrouter.ai/api/v1/endpoints/zdr on $((Get-Date).ToString('yyyy-MM-dd')). Curated EU endpoints are pinned."
+    '// Auto (ZDR, SALE) follows the discounted models on that list and is refreshed when OpenCode starts.'
+    '// Auto (ZDR, EU) is the cube one router.'
 )
 $json = $config | ConvertTo-Json -Depth 20
 $utf8WithoutBom = New-Object System.Text.UTF8Encoding $false

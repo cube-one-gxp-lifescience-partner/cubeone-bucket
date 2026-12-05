@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const { test } = require('node:test');
 const root = path.resolve(__dirname, '..');
@@ -37,8 +38,16 @@ test('offline generator reproduces agent and command definitions without changin
   const agents = source.slice(source.indexOf('$Agents = [ordered]@{'), source.indexOf('\nfunction Test-EuTag'));
   const generator = source.slice(source.indexOf('$agentConfig = [ordered]@{}'), source.indexOf('\n$PipelineCommand'));
   const commands = source.slice(source.indexOf('    commands     = [ordered]@{'), source.indexOf('    agents       = $agentConfig'));
-  const script = `$ProviderId = 'openrouter-zdr'; $AutoRouterModel = 'openrouter/auto'; $DefaultModel = $AutoRouterModel; $SearchModel = '~openai/gpt-luna-latest'; $searchReady = $true; $ReadOnly = @(); $models = [ordered]@{ 'openrouter/auto' = @{ variants = @(@{ id = 'balanced' }, @{ id = 'cost' }, @{ id = 'intelligence' }) } }; $AgentRoot = '${path.join(root, 'agents').replaceAll("'", "''")}';\n${agents}\n${generator}\n$config = [ordered]@{\n${commands}\n}; [ordered]@{ agents = $agentConfig; commands = $config.commands } | ConvertTo-Json -Depth 30 -Compress`;
-  const generated = JSON.parse(execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' }));
+  const script = `$RouterProviderId = 'cubeone-router'; $RouterModelKey = 'cubeone/auto-eu'; $SearchModel = '~openai/gpt-luna-latest'; $searchReady = $true; $ReadOnly = @(); $AgentRoot = '${path.join(root, 'agents').replaceAll("'", "''")}';\n${agents}\n${generator}\n$config = [ordered]@{\n${commands}\n}; [ordered]@{ agents = $agentConfig; commands = $config.commands } | ConvertTo-Json -Depth 30 -Compress`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cubeone-ask-'));
+  let generated;
+  try {
+    const file = path.join(dir, 'ask.ps1');
+    fs.writeFileSync(file, script);
+    generated = JSON.parse(execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { encoding: 'utf8' }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   assert.deepEqual({ ...generated.agents.ask, system: lf(generated.agents.ask.system) }, { ...config.agents.ask, system: lf(config.agents.ask.system) });
   assert.deepEqual(generated.commands.ask, config.commands.ask);
   for (const name of ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer']) {

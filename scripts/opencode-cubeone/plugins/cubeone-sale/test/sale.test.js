@@ -105,17 +105,12 @@ test("SALE does not offer PDFs, neither in the managed config nor from the gener
   assert.ok(!/saleInput\.Add\('pdf'\)/.test(generator))
 })
 
-test("the managed EU entry is limited to the image and PDF list", () => {
-  const generator = readFileSync(GENERATOR, "utf8")
-  const expected = powershellList(generator, "AutoEuModels")
-  assert.equal(expected.length, 7)
-  const eu = managedAuto("openrouter-zdr")
-  const bodies = [eu.body, ...eu.variants.map((variant) => variant.body)]
-  assert.equal(bodies.length, 4)
-  for (const entry of bodies) assert.deepEqual(entry.plugins[0].allowed_models, [...expected].sort())
-  assert.deepEqual(eu.variants.map((variant) => variant.body.plugins[0].cost_tier), ["medium", "low", "max"])
-  assert.ok(eu.capabilities.input.includes("image"))
-  assert.ok(eu.capabilities.input.includes("pdf"))
+test("the managed cube one router accepts images and PDFs without SALE variants", () => {
+  const text = readFileSync(MANAGED, "utf8").split(/\r?\n/)
+    .filter((line) => !line.trimStart().startsWith("//")).join("\n")
+  const eu = JSON.parse(text).providers["cubeone-router"].models["cubeone/auto-eu"]
+  assert.deepEqual(eu.capabilities.input, ["text", "image", "pdf"])
+  assert.equal(eu.variants, undefined)
 })
 
 const SORTED_STATIC = [...SALE_ALLOWED].sort()

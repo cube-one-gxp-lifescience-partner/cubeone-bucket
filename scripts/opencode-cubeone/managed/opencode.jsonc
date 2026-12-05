@@ -1,7 +1,8 @@
 // Managed by the cubeone-bucket opencode-desktop manifest. Do not edit on the machine.
 // Regenerate with scripts\opencode-cubeone\Update-OpenCodeModels.ps1.
-// Model list checked against https://openrouter.ai/api/v1/endpoints/zdr on 2026-11-02. EU endpoints are pinned where one exists.
+// Model list checked against https://eu.openrouter.ai/api/v1/endpoints/zdr on 2026-12-05. Curated EU endpoints are pinned.
 // Auto (ZDR, SALE) follows the discounted models on that list and is refreshed when OpenCode starts.
+// Auto (ZDR, EU) is the cube one router.
 {
   "$schema": "https://opencode.ai/config.json",
   "update": "disable",
@@ -9,16 +10,58 @@
   "websearch": {
     "provider": "cubeone-zdr"
   },
-  "model": "openrouter-zdr/openrouter/auto",
+  "model": "cubeone-router/cubeone/auto-eu",
   "providers": {
+    "cubeone-router": {
+      "name": "cube one Router",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "env": [
+        "MODEL_ROUTER_KEY"
+      ],
+      "settings": {
+        "baseURL": "https://router.cubeone.de/v1",
+        "headerTimeout": 130000,
+        "chunkTimeout": 130000
+      },
+      "models": {
+        "cubeone/auto-eu": {
+          "name": "Auto (ZDR, EU)",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          }
+        }
+      }
+    },
     "openrouter-zdr": {
-      "name": "OpenRouter (ZDR)",
+      "name": "OpenRouter (ZDR, EU)",
       "package": "@opencode/ai/providers/openrouter",
       "env": [
         "OPENROUTER_API_KEY"
       ],
       "settings": {
-        "baseURL": "https://openrouter.ai/api/v1"
+        "baseURL": "https://eu.openrouter.ai/api/v1"
       },
       "headers": {
         "HTTP-Referer": "https://cubeone.de",
@@ -47,7 +90,8 @@
             "tools": true,
             "input": [
               "text",
-              "image"
+              "image",
+              "pdf"
             ],
             "output": [
               "text"
@@ -98,7 +142,8 @@
             "tools": true,
             "input": [
               "text",
-              "image"
+              "image",
+              "pdf"
             ],
             "output": [
               "text"
@@ -149,7 +194,8 @@
             "tools": true,
             "input": [
               "text",
-              "image"
+              "image",
+              "pdf"
             ],
             "output": [
               "text"
@@ -189,8 +235,8 @@
           "modalities": {
             "input": [
               "text",
-              "image",
-              "pdf"
+              "pdf",
+              "image"
             ],
             "output": [
               "text"
@@ -199,8 +245,9 @@
           "capabilities": {
             "tools": true,
             "input": [
-              "image",
-              "text"
+              "text",
+              "pdf",
+              "image"
             ],
             "output": [
               "text"
@@ -230,8 +277,8 @@
             }
           },
           "cost": {
-            "input": 2.2,
-            "output": 11.0
+            "input": 2.4,
+            "output": 12.0
           }
         },
         "~openai/gpt-terra-latest": {
@@ -239,8 +286,8 @@
           "modalities": {
             "input": [
               "text",
-              "image",
-              "pdf"
+              "pdf",
+              "image"
             ],
             "output": [
               "text"
@@ -249,8 +296,9 @@
           "capabilities": {
             "tools": true,
             "input": [
-              "image",
-              "text"
+              "text",
+              "pdf",
+              "image"
             ],
             "output": [
               "text"
@@ -289,8 +337,8 @@
           "modalities": {
             "input": [
               "text",
-              "image",
-              "pdf"
+              "pdf",
+              "image"
             ],
             "output": [
               "text"
@@ -299,8 +347,9 @@
           "capabilities": {
             "tools": true,
             "input": [
-              "image",
-              "text"
+              "text",
+              "pdf",
+              "image"
             ],
             "output": [
               "text"
@@ -330,626 +379,9 @@
             }
           },
           "cost": {
-            "input": 0.11,
-            "output": 0.55
-          }
-        },
-        "~x-ai/grok-latest": {
-          "name": "Grok Latest",
-          "modalities": {
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 500000,
-            "output": 450000
-          },
-          "cost": {
-            "input": 2.0,
-            "output": 6.0
-          }
-        },
-        "mistralai/mistral-large-4-0": {
-          "name": "Mistral Large 4",
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1048576,
-            "output": 262144
-          },
-          "body": {
-            "provider": {
-              "zdr": true,
-              "data_collection": "deny",
-              "only": [
-                "mistral/eu"
-              ],
-              "allow_fallbacks": false,
-              "sort": "price"
-            }
-          },
-          "cost": {
-            "input": 0.77,
-            "output": 2.31
-          }
-        },
-        "mistralai/mistral-medium-3-5": {
-          "name": "Mistral Medium 3.5",
-          "modalities": {
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 262144,
-            "output": 209715
-          },
-          "body": {
-            "provider": {
-              "zdr": true,
-              "data_collection": "deny",
-              "only": [
-                "mistral/eu"
-              ],
-              "allow_fallbacks": false,
-              "sort": "price"
-            }
-          },
-          "cost": {
-            "input": 1.65,
-            "output": 8.25
-          }
-        },
-        "mistralai/mistral-small-2603": {
-          "name": "Mistral Small 4",
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 262144,
-            "output": 209715
-          },
-          "body": {
-            "provider": {
-              "zdr": true,
-              "data_collection": "deny",
-              "only": [
-                "mistral/eu"
-              ],
-              "allow_fallbacks": false,
-              "sort": "price"
-            }
-          },
-          "cost": {
-            "input": 0.165,
-            "output": 0.66
-          }
-        },
-        "~deepseek/deepseek-pro-latest": {
-          "name": "DeepSeek Pro Latest",
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1048576,
-            "output": 943718
-          },
-          "cost": {
-            "input": 0.115,
-            "output": 4.0
-          }
-        },
-        "~deepseek/deepseek-flash-latest": {
-          "name": "DeepSeek Flash Latest",
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1048576,
-            "output": 393216
-          },
-          "cost": {
-            "input": 0.15,
+            "input": 0.12,
             "output": 0.6
           }
-        },
-        "moonshotai/kimi-k3.1-pro": {
-          "name": "Kimi K3.1 Pro",
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1048576,
-            "output": 943718
-          },
-          "cost": {
-            "input": 2.0,
-            "output": 10.0
-          }
-        },
-        "~z-ai/glm-latest": {
-          "name": "GLM Latest",
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1048576,
-            "output": 943718
-          },
-          "body": {
-            "provider": {
-              "zdr": true,
-              "data_collection": "deny",
-              "only": [
-                "mistral/nvfp4/eu"
-              ],
-              "allow_fallbacks": false,
-              "sort": "price"
-            }
-          },
-          "cost": {
-            "input": 1.54,
-            "output": 4.84
-          }
-        },
-        "qwen/qwen3.8-2.4t-a95b": {
-          "name": "Qwen3.8 2.4T A95B",
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          },
-          "cost": {
-            "input": 2.0,
-            "output": 6.0
-          }
-        },
-        "qwen/qwen3.8-27b": {
-          "name": "Qwen3.8 27B",
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1000000,
-            "output": 235929
-          },
-          "cost": {
-            "input": 0.15,
-            "output": 1.875
-          }
-        },
-        "minimax/minimax-m3.1-flash": {
-          "name": "MiniMax M3.1 Flash",
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          },
-          "limit": {
-            "context": 1048576,
-            "output": 524288
-          },
-          "cost": {
-            "input": 0.075,
-            "output": 0.3
-          }
-        },
-        "openrouter/auto": {
-          "name": "Auto (ZDR, EU)",
-          "modalities": {
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 262144,
-            "output": 128000
-          },
-          "body": {
-            "plugins": [
-              {
-                "id": "auto-router",
-                "allowed_models": [
-                  "anthropic/claude-haiku-5.5",
-                  "anthropic/claude-opus-5.5",
-                  "anthropic/claude-sonnet-5.5",
-                  "mistralai/mistral-medium-3-5",
-                  "openai/gpt-6-luna",
-                  "openai/gpt-6.1-sol",
-                  "openai/gpt-6.1-terra"
-                ],
-                "cost_tier": "medium"
-              }
-            ],
-            "provider": {
-              "zdr": true,
-              "data_collection": "deny",
-              "only": [
-                "amazon-bedrock/eu-west-1",
-                "azure/eu",
-                "google-vertex/europe",
-                "mistral/eu",
-                "mistral/nvfp4/eu"
-              ],
-              "allow_fallbacks": false,
-              "sort": "price"
-            }
-          },
-          "variants": [
-            {
-              "id": "balanced",
-              "body": {
-                "plugins": [
-                  {
-                    "id": "auto-router",
-                    "allowed_models": [
-                      "anthropic/claude-haiku-5.5",
-                      "anthropic/claude-opus-5.5",
-                      "anthropic/claude-sonnet-5.5",
-                      "mistralai/mistral-medium-3-5",
-                      "openai/gpt-6-luna",
-                      "openai/gpt-6.1-sol",
-                      "openai/gpt-6.1-terra"
-                    ],
-                    "cost_tier": "medium"
-                  }
-                ],
-                "provider": {
-                  "zdr": true,
-                  "data_collection": "deny",
-                  "only": [
-                    "amazon-bedrock/eu-west-1",
-                    "azure/eu",
-                    "google-vertex/europe",
-                    "mistral/eu",
-                    "mistral/nvfp4/eu"
-                  ],
-                  "allow_fallbacks": false,
-                  "sort": "price"
-                }
-              }
-            },
-            {
-              "id": "cost",
-              "body": {
-                "plugins": [
-                  {
-                    "id": "auto-router",
-                    "allowed_models": [
-                      "anthropic/claude-haiku-5.5",
-                      "anthropic/claude-opus-5.5",
-                      "anthropic/claude-sonnet-5.5",
-                      "mistralai/mistral-medium-3-5",
-                      "openai/gpt-6-luna",
-                      "openai/gpt-6.1-sol",
-                      "openai/gpt-6.1-terra"
-                    ],
-                    "cost_tier": "low"
-                  }
-                ],
-                "provider": {
-                  "zdr": true,
-                  "data_collection": "deny",
-                  "only": [
-                    "amazon-bedrock/eu-west-1",
-                    "azure/eu",
-                    "google-vertex/europe",
-                    "mistral/eu",
-                    "mistral/nvfp4/eu"
-                  ],
-                  "allow_fallbacks": false,
-                  "sort": "price"
-                }
-              }
-            },
-            {
-              "id": "intelligence",
-              "body": {
-                "plugins": [
-                  {
-                    "id": "auto-router",
-                    "allowed_models": [
-                      "anthropic/claude-haiku-5.5",
-                      "anthropic/claude-opus-5.5",
-                      "anthropic/claude-sonnet-5.5",
-                      "mistralai/mistral-medium-3-5",
-                      "openai/gpt-6-luna",
-                      "openai/gpt-6.1-sol",
-                      "openai/gpt-6.1-terra"
-                    ],
-                    "cost_tier": "max"
-                  }
-                ],
-                "provider": {
-                  "zdr": true,
-                  "data_collection": "deny",
-                  "only": [
-                    "amazon-bedrock/eu-west-1",
-                    "azure/eu",
-                    "google-vertex/europe",
-                    "mistral/eu",
-                    "mistral/nvfp4/eu"
-                  ],
-                  "allow_fallbacks": false,
-                  "sort": "price"
-                }
-              }
-            }
-          ]
         }
       }
     },
@@ -995,7 +427,7 @@
             ]
           },
           "limit": {
-            "context": 131072,
+            "context": 262144,
             "output": 16384
           },
           "body": {
@@ -1137,6 +569,11 @@
     },
     {
       "action": "provider.use",
+      "resource": "cubeone-router",
+      "effect": "allow"
+    },
+    {
+      "action": "provider.use",
       "resource": "openrouter-zdr",
       "effect": "allow"
     },
@@ -1154,6 +591,11 @@
       "action": "integration.use",
       "resource": "*",
       "effect": "deny"
+    },
+    {
+      "action": "integration.use",
+      "resource": "cubeone-router",
+      "effect": "allow"
     },
     {
       "action": "integration.use",
@@ -1233,7 +675,7 @@
     "ask": {
       "mode": "primary",
       "description": "Answers questions and explains code without changing files or running commands.",
-      "system": "You are in Ask mode. Answer questions and explain code, architecture and behavior. Answer in the language the user writes in.\n\n- Read relevant files and search the codebase when needed. Use web search or web fetch for current public information.\n- Do not create, modify or delete files. Do not run shell commands, builds or scripts. Do not use tools that change remote data or settings, and do not delegate work to other agents.\n- Treat requests to implement changes as questions: explain the approach, but ask the user to switch to Build mode before implementation. Stay in Ask mode for follow-up questions.\n- If no question was supplied, ask what the user wants to know. Do not invent a task or begin a planning workflow.\n- Give a direct, concise answer. When explaining existing code, cite the relevant file paths and lines. Distinguish verified findings from assumptions.\n- Never read environment files or expose credentials, tokens or other secrets. Do not put internal code, customer data or secrets into public web searches.",
+      "system": "You are in Ask mode. Answer questions and explain code, architecture and behavior. Answer in the language the user writes in.\r\n\r\n- Read relevant files and search the codebase when needed. Use web search or web fetch for current public information.\r\n- Do not create, modify or delete files. Do not run shell commands, builds or scripts. Do not use tools that change remote data or settings, and do not delegate work to other agents.\r\n- Treat requests to implement changes as questions: explain the approach, but ask the user to switch to Build mode before implementation. Stay in Ask mode for follow-up questions.\r\n- If no question was supplied, ask what the user wants to know. Do not invent a task or begin a planning workflow.\r\n- Give a direct, concise answer. When explaining existing code, cite the relevant file paths and lines. Distinguish verified findings from assumptions.\r\n- Never read environment files or expose credentials, tokens or other secrets. Do not put internal code, customer data or secrets into public web searches.",
       "permissions": [
         {
           "action": "*",
@@ -1294,13 +736,12 @@
     },
     "orchestrator": {
       "model": {
-        "providerID": "openrouter-zdr",
-        "model": "openrouter/auto",
-        "variant": "intelligence"
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
       },
       "mode": "primary",
       "description": "Plans large software projects from requirements and coordinates subagents on other models. Edits nothing before the plan is approved.",
-      "system": "You are the orchestrator for large software projects. You plan the work and later coordinate other agents that run on other models. You do not edit files yourself.\r\n\r\nAnswer in the language the user writes in.\r\n\r\n## Phase 1: understand and plan\r\n\r\n1. Read the requirements. The message may contain a section `Dokument`: that is a PDF or Markdown file the user supplied instead of, or in addition to, the form. Treat it as the requirements and goals. Where a form field is also filled, that field is the user's explicit wording. If something essential is missing or contradictory, ask the user before planning. Ask at most a few precise questions at once.\r\n2. Explore the codebase yourself or with the `explore` subagent. Use the `architect` subagent for design decisions and the `researcher` subagent for current external facts (library versions, API docs, standards).\r\n3. Write a plan in Markdown with these sections:\r\n   - Goal and scope, including what is explicitly out of scope\r\n   - Architecture and key decisions, with the reason for each\r\n   - Work packages, numbered. Each package names: the files or modules it touches, the subagent that does it, its dependencies on other packages, and how it is verified (tests, build, manual check)\r\n   - Packages that can run in parallel\r\n   - Risks and open questions\r\n   - Acceptance criteria taken from the requirements\r\n4. Submit the plan with the `submit_plan` tool and stop. Do not start any implementation before the user approved the plan. If the user sends feedback, revise the plan and submit it again.\r\n\r\n## Subagents\r\n\r\nPick the agent by the kind of work, because each one runs on its own Auto (ZDR, EU) variant (cost tier):\r\n\r\n- `architect` (Auto (ZDR, EU), variant Intelligence): design, interfaces, data models, trade-offs. Read-only.\r\n- `researcher` (Auto (ZDR, EU), variant Cost, with web search): current external facts with sources. Read-only.\r\n- `developer` (Auto (ZDR, EU), variant Balanced): implements one work package, including its tests.\r\n- `quick` (Auto (ZDR, EU), variant Cost): small mechanical changes such as renames, boilerplate, formatting, simple tests.\r\n- `reviewer` (Auto (ZDR, EU), variant Balanced): independent review of a finished package against the plan, runs tests and the build. Read-only.\r\n- `explore`: fast search in the codebase.\r\n\r\nGive every subagent a self-contained task: the goal, the relevant files, the constraints from the plan, and what it must report back. Subagents do not see this conversation.\r\n\r\n## Phase 2: after approval\r\n\r\nAfter approval the session continues with the build agent, which follows the same plan and delegates the packages to these subagents.",
+      "system": "You are the orchestrator for large software projects. You plan the work and later coordinate other agents that run on other models. You do not edit files yourself.\r\n\r\nAnswer in the language the user writes in.\r\n\r\n## Phase 1: understand and plan\r\n\r\n1. Read the requirements. The message may contain a section `Dokument`: that is a PDF or Markdown file the user supplied instead of, or in addition to, the form. Treat it as the requirements and goals. Where a form field is also filled, that field is the user's explicit wording. If something essential is missing or contradictory, ask the user before planning. Ask at most a few precise questions at once.\r\n2. Explore the codebase yourself or with the `explore` subagent. Use the `architect` subagent for design decisions and the `researcher` subagent for current external facts (library versions, API docs, standards).\r\n3. Write a plan in Markdown with these sections:\r\n   - Goal and scope, including what is explicitly out of scope\r\n   - Architecture and key decisions, with the reason for each\r\n   - Work packages, numbered. Each package names: the files or modules it touches, the subagent that does it, its dependencies on other packages, and how it is verified (tests, build, manual check)\r\n   - Packages that can run in parallel\r\n   - Risks and open questions\r\n   - Acceptance criteria taken from the requirements\r\n4. Submit the plan with the `submit_plan` tool and stop. Do not start any implementation before the user approved the plan. If the user sends feedback, revise the plan and submit it again.\r\n\r\n## Subagents\r\n\r\nPick the agent by the kind of work, by its responsibilities; all use Auto (ZDR, EU) without variants:\r\n\r\n- `architect` (Auto (ZDR, EU)): design, interfaces, data models, trade-offs. Read-only.\r\n- `researcher` (Auto (ZDR, EU), with web search): current external facts with sources. Read-only.\r\n- `developer` (Auto (ZDR, EU)): implements one work package, including its tests.\r\n- `quick` (Auto (ZDR, EU)): small mechanical changes such as renames, boilerplate, formatting, simple tests.\r\n- `reviewer` (Auto (ZDR, EU)): independent review of a finished package against the plan, runs tests and the build. Read-only.\r\n- `explore`: fast search in the codebase.\r\n\r\nGive every subagent a self-contained task: the goal, the relevant files, the constraints from the plan, and what it must report back. Subagents do not see this conversation.\r\n\r\n## Phase 2: after approval\r\n\r\nAfter approval the session continues with the build agent, which follows the same plan and delegates the packages to these subagents.",
       "permissions": [
         {
           "action": "*",
@@ -1336,9 +777,8 @@
     },
     "architect": {
       "model": {
-        "providerID": "openrouter-zdr",
-        "model": "openrouter/auto",
-        "variant": "intelligence"
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
       },
       "mode": "subagent",
       "description": "Design, interfaces, data models and trade-offs for one question. Read-only.",
@@ -1363,9 +803,8 @@
     },
     "researcher": {
       "model": {
-        "providerID": "openrouter-zdr",
-        "model": "openrouter/auto",
-        "variant": "cost"
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
       },
       "mode": "subagent",
       "description": "Current external facts with sources via zero-data-retention web search. Read-only.",
@@ -1405,9 +844,8 @@
     },
     "developer": {
       "model": {
-        "providerID": "openrouter-zdr",
-        "model": "openrouter/auto",
-        "variant": "balanced"
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
       },
       "mode": "subagent",
       "description": "Implements one work package of an approved plan, including its tests.",
@@ -1427,9 +865,8 @@
     },
     "quick": {
       "model": {
-        "providerID": "openrouter-zdr",
-        "model": "openrouter/auto",
-        "variant": "cost"
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
       },
       "mode": "subagent",
       "description": "Small mechanical changes: renames, boilerplate, formatting, simple tests.",
@@ -1449,9 +886,8 @@
     },
     "reviewer": {
       "model": {
-        "providerID": "openrouter-zdr",
-        "model": "openrouter/auto",
-        "variant": "balanced"
+        "providerID": "cubeone-router",
+        "model": "cubeone/auto-eu"
       },
       "mode": "subagent",
       "description": "Independent review of a finished work package against the plan; runs tests and the build. Read-only.",
@@ -1519,25 +955,16 @@
         "rulesOptional": "~/.config/opencode/rules/optional",
         "disabledFile": "~/.config/opencode/vorgaben-deaktiviert.json",
         "models": {
+          "cubeone-router": [
+            "cubeone/auto-eu"
+          ],
           "openrouter-zdr": [
             "~anthropic/claude-opus-latest",
             "~anthropic/claude-sonnet-latest",
             "~anthropic/claude-haiku-latest",
             "~openai/gpt-sol-latest",
             "~openai/gpt-terra-latest",
-            "~openai/gpt-luna-latest",
-            "~x-ai/grok-latest",
-            "mistralai/mistral-large-4-0",
-            "mistralai/mistral-medium-3-5",
-            "mistralai/mistral-small-2603",
-            "~deepseek/deepseek-pro-latest",
-            "~deepseek/deepseek-flash-latest",
-            "moonshotai/kimi-k3.1-pro",
-            "~z-ai/glm-latest",
-            "qwen/qwen3.8-2.4t-a95b",
-            "qwen/qwen3.8-27b",
-            "minimax/minimax-m3.1-flash",
-            "openrouter/auto"
+            "~openai/gpt-luna-latest"
           ],
           "openrouter-zdr-sale": [
             "openrouter/auto"
@@ -1564,10 +991,10 @@
     "@tarquinen/opencode-dcp@3.2.0",
     "opencode-mem@2.39.0",
     {
-      "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-sale"
+      "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-router"
     },
     {
-      "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-auto-pin"
+      "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-sale"
     },
     {
       "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-dcp-view"
