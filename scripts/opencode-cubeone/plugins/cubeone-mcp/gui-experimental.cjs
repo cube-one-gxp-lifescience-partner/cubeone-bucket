@@ -36,6 +36,15 @@ const CallbackRelay = {
       },
       output: { type: "integer" },
     },
+    off: {
+      input: {
+        type: "object",
+        properties: { names: { type: "array", items: { type: "string", maxLength: 256 }, maxItems: 256 } },
+        required: ["names"],
+        additionalProperties: false,
+      },
+      output: { type: "integer" },
+    },
   },
   events: {},
 }
@@ -337,6 +346,7 @@ exports.default = Plugin.define({
       if (off) next.add(name)
       else next.delete(name)
       offStore.write(next)
+      tellServer(session)
       try {
         const input = { server: name, location: { directory: directoryOf(session) } }
         await (off ? clientOf(session).disconnect(input) : clientOf(session).connect(input))
@@ -345,7 +355,16 @@ exports.default = Plugin.define({
       }
       await refresh(session)
     }
+    // The server plugin needs the same list so it stops announcing sign-ins for servers the user switched off.
+    const tellServer = (session) => {
+      const names = [...offStore.read()]
+      const location = { directory: directoryOf(session) }
+      void Promise.resolve()
+        .then(() => session.server.client.rpc(CallbackRelay).off({ names }, { location }))
+        .catch(() => {})
+    }
     const applyOff = (session, servers) => {
+      tellServer(session)
       for (const server of servers) {
         if (!isOff(server.name) || server.status.status === "disabled") continue
         const input = { server: server.name, location: { directory: directoryOf(session) } }

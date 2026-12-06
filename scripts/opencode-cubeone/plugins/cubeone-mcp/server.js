@@ -16,6 +16,15 @@ export const CallbackRelay = {
       },
       output: { type: "integer" },
     },
+    off: {
+      input: {
+        type: "object",
+        properties: { names: { type: "array", items: { type: "string", maxLength: 256 }, maxItems: 256 } },
+        required: ["names"],
+        additionalProperties: false,
+      },
+      output: { type: "integer" },
+    },
   },
   events: {},
 }
@@ -49,8 +58,14 @@ export function unavailableNote(servers) {
 export default {
   id: "cubeone-mcp",
   async setup(ctx) {
+    // Servers the user switched off in the MCP pill. The GUI sends the list; it is never announced as unavailable.
+    let off = new Set()
     await ctx.rpc.register(CallbackRelay, {
       send: async (input, context) => relayCallback(input, { signal: context.signal }),
+      off: async (input) => {
+        off = new Set((input?.names ?? []).filter((name) => typeof name === "string"))
+        return off.size
+      },
     })
     const directories = new Map()
     await ctx.session.hook("context", async (input) => {
@@ -62,7 +77,7 @@ export default {
           directories.set(input.sessionID, directory)
         }
         const listed = await ctx.mcp.list(directory ? { location: { directory } } : undefined)
-        const note = unavailableNote(listed?.data)
+        const note = unavailableNote((listed?.data ?? []).filter((server) => !off.has(server?.name)))
         if (note) input.system = [...(input.system ?? []), { type: "text", text: note }]
       } catch {
         return

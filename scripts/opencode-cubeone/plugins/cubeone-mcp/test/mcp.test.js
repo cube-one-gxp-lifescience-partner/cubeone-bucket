@@ -180,6 +180,56 @@ test("a connected server can be switched off and on, and the choice is kept", as
   }
 })
 
+test("a server that was switched off raises no sign-in toast and is sent to the server plugin", async () => {
+  const gui = loadGui()
+  const added = []
+  const toasts = []
+  const sent = []
+  const client = {
+    mcp: { list: async () => ({ data: [{ name: "lab11", status: { status: "needs_auth" } }] }) },
+    experimental: { mcp: { disconnect: async () => {} } },
+    rpc: () => ({ off: async (input) => sent.push(input.names) }),
+  }
+  const session = { server: { id: "sidecar", client }, directory: "C:/p" }
+  const controller = new AbortController()
+  const kept = { value: JSON.stringify(["lab11"]) }
+  const cleanup = gui.setup({
+    t: (key) => gui.i18n.de[key] ?? key,
+    add: (_registry, value) => added.push(value),
+    toast: { show: (toast) => toasts.push(toast) },
+    sessions: { current: () => session },
+    storage: { store: () => ({ get value() { return kept.value }, set: (next) => { kept.value = next } }) },
+    signal: controller.signal,
+  })
+  try {
+    added[0].show({ session })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(toasts, [])
+    assert.deepEqual(sent[0], ["lab11"])
+  } finally {
+    controller.abort()
+    cleanup()
+  }
+})
+
+test("the context hook leaves out servers the user switched off", async () => {
+  let hook
+  let methods
+  await plugin.setup({
+    rpc: { register: async (_definition, registeredMethods) => (methods = registeredMethods) },
+    session: { get: async () => ({ location: { directory: "C:/p" } }), hook: async (_name, callback) => (hook = callback) },
+    mcp: { list: async () => ({ data: servers }) },
+  })
+  assert.equal(await methods.off({ names: ["lab11", "seo-audit", 3] }), 2)
+  const input = { sessionID: "s", system: [] }
+  await hook(input)
+  assert.deepEqual(input.system, [])
+  assert.equal(await methods.off({ names: ["seo-audit"] }), 1)
+  await hook(input)
+  assert.match(input.system[0].text, /LAB11/)
+  assert.doesNotMatch(input.system[0].text, /seo-audit/)
+})
+
 for (const scenario of [
   { name: "cube project signed in", project: true, expected: "MCP 8/8", tone: "success" },
   { name: "cube project signed out", project: false, expected: "MCP 7/8", tone: "warning" },

@@ -1,6 +1,6 @@
 {
   "name": "cubeone-mcp",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "cube one OpenCode plugin: shows which MCP servers are signed in before the first task",
   "private": true,
   "type": "module",
