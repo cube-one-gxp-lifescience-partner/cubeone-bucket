@@ -56,10 +56,24 @@ try {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
     try {
         $expected = 0
+        $pruned = 0
+        $modules = 'plugins\cubeone-pty\node_modules\'
         foreach ($entry in $zip.Entries) {
             if (-not $entry.Name) { continue }
             $relative = $entry.FullName.Replace('/', '\')
             $built = Join-Path $capture $relative
+            # The builder leaves declarations, maps, docs, typescript, effect sources and .bin out of the pty modules.
+            $inModules = $relative.StartsWith($modules)
+            $inside = if ($inModules) { $relative.Substring($modules.Length) } else { '' }
+            $isPruned = $inModules -and (
+                $inside -match '^(\.bin|typescript|effect\\src)\\' -or
+                ($entry.Name -match '\.d\.(ts|cts|mts)$|\.d\.ts\.map$|\.(cts|mts|map|md)$' -and
+                $entry.Name -notmatch '^(LICENSE|LICENCE)'))
+            if ($isPruned) {
+                if (Test-Path -LiteralPath $built) { throw "Unused module file was packaged: $relative" }
+                $pruned++
+                continue
+            }
             if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Missing baseline file: $relative" }
             if ($relative -notin @('Install-OpenCodeCubeOne.ps1', 'Install-OpenCodeRemote.ps1')) {
                 $original = Join-Path $fixture $relative
@@ -79,7 +93,10 @@ try {
         if ([System.IO.File]::ReadAllText($built) -ne "fixture $file") { throw "Router file missing or changed: $file" }
     }
     if (Test-Path -LiteralPath (Join-Path $capture 'plugins\cubeone-router\test')) { throw 'Router tests were packaged' }
-    Write-Output "PASS builder preserves all $expected baseline files and packs the router runtime"
+    if (-not (Test-Path -LiteralPath (Join-Path $capture 'plugins\cubeone-pty\node_modules\bun-pty') -PathType Container)) {
+        throw 'Runtime module bun-pty was pruned'
+    }
+    Write-Output "PASS builder preserves $expected baseline files, prunes $pruned unused module files and packs the router runtime"
 
     # Load only the two payload-building functions; no SSH, WSL, registry or remote script is executed.
     $ast = [System.Management.Automation.Language.Parser]::ParseFile(

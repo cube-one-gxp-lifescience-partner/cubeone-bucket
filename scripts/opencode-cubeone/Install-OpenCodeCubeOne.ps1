@@ -112,6 +112,30 @@ function Get-RelativeFiles {
     }
 }
 
+function Test-FileContentEqual {
+    param(
+        [Parameter(Mandatory = $true)][string]$Left,
+        [Parameter(Mandatory = $true)][string]$Right
+    )
+
+    # .NET calls instead of Get-Item and Get-FileHash: their per-call cost dominates a tree of thousands of
+    # files. Files of different size differ, so only same-sized files need a hash.
+    $paths = $ExecutionContext.SessionState.Path
+    $leftPath = $paths.GetUnresolvedProviderPathFromPSPath($Left)
+    $rightPath = $paths.GetUnresolvedProviderPathFromPSPath($Right)
+    if ((New-Object System.IO.FileInfo $leftPath).Length -ne (New-Object System.IO.FileInfo $rightPath).Length) {
+        return $false
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $a = [System.Convert]::ToBase64String($sha.ComputeHash([System.IO.File]::ReadAllBytes($leftPath)))
+        $b = [System.Convert]::ToBase64String($sha.ComputeHash([System.IO.File]::ReadAllBytes($rightPath)))
+    } finally {
+        $sha.Dispose()
+    }
+    return $a -ceq $b
+}
+
 function Test-TreeEqual {
     param(
         [Parameter(Mandatory = $true)][string]$Source,
@@ -127,9 +151,7 @@ function Test-TreeEqual {
         return $false
     }
     foreach ($file in $sourceFiles) {
-        $a = (Get-FileHash -LiteralPath (Join-Path $Source $file) -Algorithm SHA256).Hash
-        $b = (Get-FileHash -LiteralPath (Join-Path $Target $file) -Algorithm SHA256).Hash
-        if ($a -ne $b) {
+        if (-not (Test-FileContentEqual -Left (Join-Path $Source $file) -Right (Join-Path $Target $file))) {
             return $false
         }
     }
@@ -215,7 +237,7 @@ function Sync-ManagedTree {
     $changed = @($sourceFiles | Where-Object {
             $existing = Join-Path $Target $_
             -not (Test-Path -LiteralPath $existing -PathType Leaf) -or
-            (Get-FileHash -LiteralPath (Join-Path $Source $_) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash
+            -not (Test-FileContentEqual -Left (Join-Path $Source $_) -Right $existing)
         })
     $stale = @(Get-RelativeFiles -Root $Target | Where-Object { -not $wanted.Contains($_) })
 

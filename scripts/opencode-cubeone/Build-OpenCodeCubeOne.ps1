@@ -11,6 +11,7 @@
     Created: 09.11.2026
     Changelog: 09.11.2026 - Document the independently versioned configuration package.
     Changelog: 10.11.2026 - Pack the Windows VM tunnel scripts.
+    Changelog: 06.12.2026 - Leave type declarations, source maps, docs and unused sources out of the pty modules.
 #>
 [CmdletBinding()]
 param(
@@ -31,6 +32,27 @@ foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'princip
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Router plugin is incomplete, missing $path"
     }
+}
+
+function Remove-UnusedModuleFile {
+    param([Parameter(Mandatory = $true)][string]$ModuleRoot)
+
+    # Only the staging copy is pruned. Type declarations, source maps, docs, the TypeScript compiler (an
+    # optional peer of opencode-pty that nothing imports), the effect sources (its exports point to dist) and
+    # the .bin links are never loaded at run time. Fewer files make every copy, hash and ACL step faster.
+    if (-not (Test-Path -LiteralPath $ModuleRoot -PathType Container)) {
+        return
+    }
+    foreach ($directory in @('.bin', 'typescript', 'effect\src')) {
+        $path = Join-Path $ModuleRoot $directory
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+        }
+    }
+    $unused = '\.d\.(ts|cts|mts)$|\.d\.ts\.map$|\.(cts|mts|map|md)$'
+    Get-ChildItem -LiteralPath $ModuleRoot -Recurse -File -Force |
+        Where-Object { $_.Name -match $unused -and $_.Name -notmatch '^(LICENSE|LICENCE)' } |
+        Remove-Item -Force
 }
 
 $staging = Join-Path ([System.IO.Path]::GetTempPath()) ('opencode-cubeone-build-' + [guid]::NewGuid().ToString('N'))
@@ -57,6 +79,7 @@ try {
         }
     }
     Copy-Item -LiteralPath $ptySource -Destination (Join-Path $staging 'plugins\cubeone-pty') -Recurse
+    Remove-UnusedModuleFile -ModuleRoot (Join-Path $staging 'plugins\cubeone-pty\node_modules')
     foreach ($name in @('cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-dcp-view', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
         $target = Join-Path $staging "plugins\$name"
         New-Item -ItemType Directory -Path $target -Force | Out-Null

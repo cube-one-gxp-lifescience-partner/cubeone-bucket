@@ -954,6 +954,21 @@ Invoke-Case 'router plugin: missing runtime files fail before managed or persona
     }
 }
 
+Invoke-Case 'tree comparison: same size and same content are equal, any other difference is not' {
+    $left = New-TempDir 'cmp-left'
+    $right = New-TempDir 'cmp-right'
+    Write-Utf8File -Path (Join-Path $left 'a.txt') -Text 'abcd'
+    Write-Utf8File -Path (Join-Path $right 'a.txt') -Text 'abcd'
+    Assert-True (Test-TreeEqual -Source $left -Target $right) 'identical trees reported as different'
+    Write-Utf8File -Path (Join-Path $right 'a.txt') -Text 'abce'
+    Assert-True (-not (Test-TreeEqual -Source $left -Target $right)) 'same-size content change not detected'
+    Write-Utf8File -Path (Join-Path $right 'a.txt') -Text 'abcde'
+    Assert-True (-not (Test-TreeEqual -Source $left -Target $right)) 'size change not detected'
+    Write-Utf8File -Path (Join-Path $right 'a.txt') -Text 'abcd'
+    Write-Utf8File -Path (Join-Path $right 'b.txt') -Text 'x'
+    Assert-True (-not (Test-TreeEqual -Source $left -Target $right)) 'extra file not detected'
+}
+
 Invoke-Case 'package: the installer requires the shipped principal script and the build ships it' {
     Assert-True ($installerText.Contains("'Set-OpenCodePrincipal.ps1'")) 'installer does not require the principal script'
     $package = New-SyntheticPackage

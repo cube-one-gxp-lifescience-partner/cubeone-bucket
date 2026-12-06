@@ -45,7 +45,7 @@ wiki page.
 
 `bucket/opencode-desktop.json` installs only the OpenCode Desktop app and CLI from opencode.ai (version in the manifest).
 `bucket/opencode-cubeone.json` depends on `opencode-desktop` and independently versions the cube one configuration
-(version 1.1.35) from `files/opencode-cubeone-1.1.35.zip`. The ZIP root contains the installer, `managed`, `user`
+(version 1.1.36) from `files/opencode-cubeone-1.1.36.zip`. The ZIP root contains the installer, `managed`, `user`
 and `plugins`, without a `cubeone` subdirectory. Existing installer sync functions are reused.
 Published zips are immutable: every change of the scripts, rules, plugins or configuration needs a new version.
 
@@ -70,6 +70,9 @@ risky packages, once, one fix round), which avoids developer/reviewer loops. The
 server off and on; its tools are then not sent, and the choice is kept across restarts.
 ZIP 1.1.35 (cubeone-mcp 1.1.1) no longer announces a switched-off MCP server as needing sign-in: no toast, no pill
 warning and no note to the model.
+ZIP 1.1.36 installs faster: the build leaves type declarations, source maps, docs, `typescript` and the unused `effect`
+sources out of the `cubeone-pty` modules (4158 to 1641 files, 19.5 to 7.2 MB), and the installer compares file size
+before hashing with .NET, which cuts the copy and verify steps to about 40 % of the time.
 Each SHA-256 is recorded in the configuration manifest; unchanged production dependencies are retained.
 The strict installer checks the actual managed file list and contents before confirming success.
 Desktop updates neither run that installer nor change machine or personal configuration.
