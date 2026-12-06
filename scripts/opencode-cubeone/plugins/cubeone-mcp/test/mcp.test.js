@@ -120,6 +120,66 @@ test("the pill lists each server and opens the browser for a login", async () =>
   cleanup()
 })
 
+test("a connected server can be switched off and on, and the choice is kept", async () => {
+  const gui = loadGui()
+  const added = []
+  const calls = []
+  let listed = [
+    { name: "cube-note", title: "Outline", status: { status: "connected" } },
+    { name: "lab11", status: { status: "connected" } },
+  ]
+  const kept = { value: JSON.stringify(["lab11"]) }
+  const mark = (name, status) => (listed = listed.map((item) => item.name === name ? { ...item, status: { status } } : item))
+  const client = {
+    mcp: { list: async () => ({ data: structuredClone(listed) }) },
+    experimental: {
+      mcp: {
+        connect: async (input) => (calls.push(["connect", input.server]), mark(input.server, "connected")),
+        disconnect: async (input) => (calls.push(["disconnect", input.server]), mark(input.server, "disabled")),
+      },
+    },
+  }
+  const session = { server: { id: "sidecar", client }, directory: "C:/p" }
+  const controller = new AbortController()
+  const cleanup = gui.setup({
+    t: (key) => gui.i18n.de[key] ?? key,
+    add: (_registry, value) => added.push(value),
+    toast: { show: () => {} },
+    sessions: { current: () => session },
+    storage: { store: () => ({ get value() { return kept.value }, set: (next) => { kept.value = next } }) },
+    signal: controller.signal,
+  })
+  try {
+    added[0].show({ session })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(calls, [["disconnect", "lab11"]], "a server that was switched off earlier is switched off again")
+    let view = added[0].show({ session })
+    assert.equal(view.label, "MCP 1/1")
+    assert.equal(view.rows.find((row) => row.label === "lab11").detail, "aus")
+    assert.equal(view.rows.find((row) => row.label === "lab11").title, "Einschalten")
+
+    calls.length = 0
+    view.rows.find((row) => row.label === "lab11").run()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(calls, [["connect", "lab11"]])
+    assert.deepEqual(JSON.parse(kept.value), [])
+    view = added[0].show({ session })
+    assert.equal(view.label, "MCP 2/2")
+
+    calls.length = 0
+    const row = view.rows.find((item) => item.label === "cube note")
+    assert.match(row.title, /Ausschalten/)
+    row.run()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(calls, [["disconnect", "cube-note"]])
+    assert.deepEqual(JSON.parse(kept.value), ["cube-note"])
+    assert.equal(added[0].show({ session }).label, "MCP 1/1")
+  } finally {
+    controller.abort()
+    cleanup()
+  }
+})
+
 for (const scenario of [
   { name: "cube project signed in", project: true, expected: "MCP 8/8", tone: "success" },
   { name: "cube project signed out", project: false, expected: "MCP 7/8", tone: "warning" },

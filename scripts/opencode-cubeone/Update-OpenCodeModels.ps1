@@ -28,6 +28,16 @@ $ErrorActionPreference = 'Stop'
 $ProviderId = 'openrouter-zdr'
 $RouterProviderId = 'cubeone-router'
 $RouterModelKey = 'cubeone/auto-eu'
+# The router also knows one default model ID per subagent. Mirrored in plugins\cubeone-router\router.js.
+$RouterRoleModels = [ordered]@{
+    architect  = 'Architect'
+    developer  = 'Developer'
+    explore    = 'Explore'
+    general    = 'General'
+    quick      = 'Quick'
+    researcher = 'Researcher'
+    reviewer   = 'Reviewer'
+}
 # SALE uses OpenRouter's global Auto router on its own provider.
 $SaleProviderId = 'openrouter-zdr-sale'
 $SaleModelKey = 'openrouter/auto'
@@ -109,14 +119,14 @@ $Agents = [ordered]@{
         )
     }
     architect    = [ordered]@{
-        model       = $RouterModelKey
+        model       = 'cubeone/architect'
         mode        = 'subagent'
         description = 'Design, interfaces, data models and trade-offs for one question. Read-only.'
         permissions = $ReadOnly
     }
     researcher   = [ordered]@{
         # The chat model is independent of $SearchModel, which only serves the native web search backend.
-        model       = $RouterModelKey
+        model       = 'cubeone/researcher'
         mode        = 'subagent'
         description = 'Current external facts with sources via zero-data-retention web search. Read-only.'
         permissions = @(
@@ -129,7 +139,7 @@ $Agents = [ordered]@{
         )
     }
     developer    = [ordered]@{
-        model       = $RouterModelKey
+        model       = 'cubeone/developer'
         mode        = 'subagent'
         description = 'Implements one work package of an approved plan, including its tests.'
         permissions = @(
@@ -138,7 +148,7 @@ $Agents = [ordered]@{
         )
     }
     quick        = [ordered]@{
-        model       = $RouterModelKey
+        model       = 'cubeone/quick'
         mode        = 'subagent'
         description = 'Small mechanical changes: renames, boilerplate, formatting, simple tests.'
         permissions = @(
@@ -147,7 +157,7 @@ $Agents = [ordered]@{
         )
     }
     reviewer     = [ordered]@{
-        model       = $RouterModelKey
+        model       = 'cubeone/reviewer'
         mode        = 'subagent'
         description = 'Independent review of a finished work package against the plan; runs tests and the build. Read-only.'
         permissions = $ReadOnly
@@ -397,7 +407,7 @@ foreach ($name in $BuiltinSubagents) {
     $agentConfig[$name] = [ordered]@{
         model = [ordered]@{
             providerID = $RouterProviderId
-            model      = $RouterModelKey
+            model      = "cubeone/$name"
         }
     }
 }
@@ -419,6 +429,20 @@ Zusatz vom Benutzer: $ARGUMENTS
 $TicketCommand = 'Lade das Ticket $ARGUMENTS aus cube project mit redmine_ticket. Fasse Ziel, Akzeptanzkriterien und offene Fragen kurz zusammen und schlage einen Umsetzungsplan für dieses Repository vor. Beginne mit der Umsetzung erst nach meiner Bestätigung.'
 $SshSetupCommand = 'Richte OpenCode auf dem SSH-Ziel $ARGUMENTS mit dem Werkzeug ssh_einrichten ein. Melde kurz das Ergebnis.'
 
+$routerModelNames = [ordered]@{ $RouterModelKey = 'Auto (ZDR, EU)' }
+foreach ($role in $RouterRoleModels.Keys) {
+    $routerModelNames["cubeone/$role"] = "$($RouterRoleModels[$role]) (ZDR, EU)"
+}
+$routerModels = [ordered]@{}
+foreach ($key in $routerModelNames.Keys) {
+    $routerModels[$key] = [ordered]@{
+        name         = $routerModelNames[$key]
+        modalities   = [ordered]@{ input = @('text', 'image', 'pdf'); output = @('text') }
+        capabilities = [ordered]@{ tools = $true; input = @('text', 'image', 'pdf'); output = @('text') }
+        limit        = [ordered]@{ context = 128000; output = 32000 }
+    }
+}
+
 $config = [ordered]@{
     '$schema'    = 'https://opencode.ai/config.json'
     update       = 'disable'
@@ -435,14 +459,7 @@ $config = [ordered]@{
                 headerTimeout = 130000
                 chunkTimeout  = 130000
             }
-            models   = [ordered]@{
-                $RouterModelKey = [ordered]@{
-                    name         = 'Auto (ZDR, EU)'
-                    modalities   = [ordered]@{ input = @('text', 'image', 'pdf'); output = @('text') }
-                    capabilities = [ordered]@{ tools = $true; input = @('text', 'image', 'pdf'); output = @('text') }
-                    limit        = [ordered]@{ context = 128000; output = 32000 }
-                }
-            }
+            models   = $routerModels
         }
         $ProviderId = [ordered]@{
             name     = 'OpenRouter (ZDR, EU)'
@@ -556,7 +573,7 @@ $config = [ordered]@{
                 disabledFile   = '~/.config/opencode/vorgaben-deaktiviert.json'
                 # Models a user config adds to this provider are disabled.
                 models         = [ordered]@{
-                    $RouterProviderId = @($RouterModelKey)
+                    $RouterProviderId = @($routerModels.Keys)
                     $ProviderId = @($models.Keys)
                     $SaleProviderId = @($saleModels.Keys)
                 }

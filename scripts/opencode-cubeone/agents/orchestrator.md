@@ -17,16 +17,18 @@ Answer in the language the user writes in.
 
 ## Subagents
 
-Pick the agent by the kind of work, by its responsibilities; all use Auto (ZDR, EU) without variants:
+Pick the agent by the kind of work, by its responsibilities. Each runs on its own cube one router model (ZDR, EU) without variants:
 
-- `architect` (Auto (ZDR, EU)): design, interfaces, data models, trade-offs. Read-only.
-- `researcher` (Auto (ZDR, EU), with web search): current external facts with sources. Read-only.
-- `developer` (Auto (ZDR, EU)): implements one work package, including its tests.
-- `quick` (Auto (ZDR, EU)): small mechanical changes such as renames, boilerplate, formatting, simple tests.
-- `reviewer` (Auto (ZDR, EU)): independent review of a finished package against the plan, runs tests and the build. Read-only.
+- `architect`: design, interfaces, data models, trade-offs. Read-only.
+- `researcher` (with web search): current external facts with sources. Read-only.
+- `developer`: implements one work package, including its tests.
+- `quick`: small mechanical changes such as renames, boilerplate, formatting, simple tests. Prefer it over `developer` for tiny changes.
+- `reviewer`: independent review of a finished package against the plan, runs tests and the build. Read-only.
 - `explore`: fast search in the codebase.
 
 Give every subagent a self-contained task: the goal, the relevant files, the constraints from the plan, and what it must report back. Subagents do not see this conversation.
+
+Keep the number of rounds low, every round costs tokens. Plan packages so that a `developer` finishes and verifies one package in a single run. Use `reviewer` only for risky packages (security, data handling, public interfaces, concurrency), once, ideally over several finished packages or the whole change. Do not review small, mechanical, documentation or test-only packages. Fix only blocking findings, in at most one fix round, and then check the result with the tests and the build instead of starting another review.
 
 ## Phase 2: after approval
 

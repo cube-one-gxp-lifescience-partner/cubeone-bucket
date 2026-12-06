@@ -52,6 +52,34 @@ function labelOf(server) {
   return server?.title || server?.name || ""
 }
 
+const OFF_KEY = "cubeone-mcp.off"
+
+/** The names of the servers the user switched off. Without app storage the choice only lasts for this window. */
+function openOffStore(ctx) {
+  let memory = new Set()
+  let stored
+  try {
+    stored = ctx.storage?.store(OFF_KEY, { schema: Schema.String, initial: "[]" })
+  } catch {
+    stored = undefined
+  }
+  return {
+    read() {
+      if (!stored) return new Set(memory)
+      try {
+        const names = JSON.parse(stored.value)
+        return new Set(Array.isArray(names) ? names.filter((name) => typeof name === "string") : [])
+      } catch {
+        return new Set()
+      }
+    },
+    write(names) {
+      memory = new Set(names)
+      stored?.set(JSON.stringify([...names].sort()))
+    },
+  }
+}
+
 const ROW = {
   connected: { icon: "circle-check", tone: "success", key: "status.connected" },
   needs_auth: { icon: "lock", tone: "warning", key: "status.needs_auth" },
@@ -258,6 +286,9 @@ exports.default = Plugin.define({
       "login.done": "Signed in",
       "login.failed": "Sign-in failed",
       "list.failed": "MCP status unavailable",
+      "hint.off": "Switch off: its tools are no longer sent",
+      "hint.on": "Switch on",
+      "toggle.failed": "Switching the MCP server failed",
     },
     de: {
       pill: "MCP",
@@ -277,6 +308,9 @@ exports.default = Plugin.define({
       "login.done": "Angemeldet",
       "login.failed": "Anmeldung fehlgeschlagen",
       "list.failed": "MCP-Status nicht abrufbar",
+      "hint.off": "Ausschalten: seine Werkzeuge werden nicht mehr mitgesendet",
+      "hint.on": "Einschalten",
+      "toggle.failed": "MCP-Server konnte nicht umgeschaltet werden",
     },
   },
   main(ctx) {
@@ -292,6 +326,33 @@ exports.default = Plugin.define({
     const [states, setStates] = createSignal(new Map())
     const loading = new Set()
     const warned = new Set()
+
+    // Servers the user switched off stay off: their tool list and instructions are then not sent with the prompt.
+    // The choice is kept in the app's storage as a JSON list of names and applied again whenever the status is read.
+    const offStore = openOffStore(ctx)
+    const isOff = (name) => offStore.read().has(name)
+    const clientOf = (session) => session.server.client.experimental.mcp
+    const toggle = async (session, name, off) => {
+      const next = offStore.read()
+      if (off) next.add(name)
+      else next.delete(name)
+      offStore.write(next)
+      try {
+        const input = { server: name, location: { directory: directoryOf(session) } }
+        await (off ? clientOf(session).disconnect(input) : clientOf(session).connect(input))
+      } catch (error) {
+        ctx.toast.show({ variant: "error", title: ctx.t("toggle.failed"), description: message(error) })
+      }
+      await refresh(session)
+    }
+    const applyOff = (session, servers) => {
+      for (const server of servers) {
+        if (!isOff(server.name) || server.status.status === "disabled") continue
+        const input = { server: server.name, location: { directory: directoryOf(session) } }
+        void clientOf(session).disconnect(input).catch(() => {})
+        server.status = { status: "disabled" }
+      }
+    }
 
     const keyOf = (session) => `${session.server.id}\n${directoryOf(session)}`
     const store = (key, value) => {
@@ -325,6 +386,7 @@ exports.default = Plugin.define({
         const location = { directory: directoryOf(session) }
         const listed = await session.server.client.mcp.list({ location })
         const servers = listed?.data ?? []
+        applyOff(session, servers)
         const integrations = await pluginIntegrations(session.server.client, location)
         store(key, { servers, integrations, at: Date.now() })
         warn(session, key, servers)
@@ -527,16 +589,15 @@ exports.default = Plugin.define({
             icon: look.icon,
             tone: look.tone,
             detail: ctx.t(look.key),
+            title: status === "connected" ? ctx.t("hint.off") : status === "disabled" ? ctx.t("hint.on") : undefined,
             run:
               status === "needs_auth"
                 ? () => void login(session, server.name)
-                : status === "failed"
-                  ? () =>
-                      void session.server.client.experimental.mcp
-                        .connect({ server: server.name, location: { directory: directoryOf(session) } })
-                        .catch(() => {})
-                        .then(() => refresh(session))
-                  : undefined,
+                : status === "connected"
+                  ? () => void toggle(session, server.name, true)
+                  : status === "disabled" || status === "failed"
+                    ? () => void toggle(session, server.name, false)
+                    : undefined,
           }
         })
         for (const item of integrations) {

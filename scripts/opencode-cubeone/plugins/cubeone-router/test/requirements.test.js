@@ -42,6 +42,17 @@ test('all request kinds are isolated correctly and unsupported fields are remove
   }
 });
 
+test('the auto model and the seven subagent model IDs are accepted, everything else is not', async () => {
+  const roles = ['architect', 'developer', 'explore', 'general', 'quick', 'researcher', 'reviewer'];
+  for (const model of ['cubeone/auto-eu', ...roles.map((role) => `cubeone/${role}`)]) {
+    const sent = await (await router().prepare('ses_123', req({ ...body, model }))).json();
+    assert.equal(sent.model, model);
+  }
+  for (const model of ['cubeone/orchestrator', 'cubeone/ask', 'cubeone/nope', 'architect', '']) {
+    await assert.rejects(router().prepare('ses_123', req({ ...body, model })));
+  }
+});
+
 test('tool parameter schemas lose only the JSON Schema dialect marker', async () => {
   const parameters = { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', properties: { a: { type: 'string' } } };
   const tools = [
@@ -126,6 +137,13 @@ test('the tool limit reason reaches the user while other failures stay generic',
   await assert.rejects(hooks['http.request'](event({ ...body, tools: Array.from({ length: 101 }, (_, n) => tool(n)) })),
     /at most 100 tools/);
   await assert.rejects(hooks['http.request'](event({ ...body, stream: false })), /^Error: Router operation unavailable$/);
+  const role = { ...event({ ...body, model: 'cubeone/developer' }) };
+  role.model = { providerID: 'cubeone-router', id: 'cubeone/developer' };
+  await hooks['http.request'](role);
+  assert.equal((await role.request.json()).model, 'cubeone/developer');
+  const unknown = event({ ...body, model: 'cubeone/orchestrator' });
+  unknown.model = { providerID: 'cubeone-router', id: 'cubeone/orchestrator' };
+  await assert.rejects(hooks['http.request'](unknown), /^Error: Router operation unavailable$/);
 });
 
 test('stream tools and finish are not exposed before a complete DONE event', async () => {

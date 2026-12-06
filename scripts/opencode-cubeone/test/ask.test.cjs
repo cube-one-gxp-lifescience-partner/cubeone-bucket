@@ -51,6 +51,7 @@ test('offline generator reproduces agent and command definitions without changin
   assert.deepEqual({ ...generated.agents.ask, system: lf(generated.agents.ask.system) }, { ...config.agents.ask, system: lf(config.agents.ask.system) });
   assert.deepEqual(generated.commands.ask, config.commands.ask);
   for (const name of ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer', 'explore', 'general']) {
+    assert.equal(config.agents[name].model.model, name === 'orchestrator' ? 'cubeone/auto-eu' : `cubeone/${name}`);
     assert.deepEqual(generated.agents[name].model, config.agents[name].model);
   }
   assert.equal(generated.agents.ask.model, undefined);

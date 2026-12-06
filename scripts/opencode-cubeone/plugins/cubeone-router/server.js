@@ -1,9 +1,8 @@
-import { createRouter } from './router.js';
+import { createRouter, MODELS } from './router.js';
 import { resolvePrincipal } from './principal.js';
 import { resolveRouterKey } from './key.js';
 
 const PROVIDER = 'cubeone-router';
-const AUTO = 'cubeone/auto-eu';
 const BASE = 'https://router.cubeone.de';
 
 /**
@@ -15,6 +14,7 @@ const BASE = 'https://router.cubeone.de';
  * @created 04.12.2026
  * @changelog 05.12.2026 - Decouple request processing from the deferred pin display.
  * @changelog 05.12.2026 - Read the router key from the user key file and show the tool limit.
+ * @changelog 06.12.2026 - Accept the per-subagent router model IDs next to the auto model.
  */
 export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKey,
   subject = resolvePrincipal, baseURL = BASE } = {}) {
@@ -35,7 +35,7 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
       };
       await ctx.session.hook('http.request', async (event) => {
         if (event.model?.providerID !== PROVIDER) return;
-        if (event.model.id !== AUTO) throw new Error('Router operation unavailable');
+        if (!MODELS.has(event.model.id)) throw new Error('Router operation unavailable');
         validateSessionID(event.sessionID);
         try {
           event.request = await router.prepare(event.sessionID, event.request, event.kind);
@@ -44,7 +44,7 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
         }
       }, { providerID: PROVIDER });
       await ctx.session.hook('http.response', async (event) => {
-        if (event.model?.providerID !== PROVIDER || event.model.id !== AUTO) return;
+        if (event.model?.providerID !== PROVIDER || !MODELS.has(event.model.id)) return;
         validateSessionID(event.sessionID);
         try {
           if (!(event.request instanceof Request) || event.request.url !== `${baseURL}/v1/chat/completions`) {

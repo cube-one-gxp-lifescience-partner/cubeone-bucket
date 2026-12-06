@@ -10,6 +10,9 @@ const FIELDS = new Set([
 ]);
 const FINISH_REASONS = new Set(['stop', 'end', 'length', 'tool_calls']);
 const MAX_TOOLS = 100;
+// The router knows the auto model and one default model per subagent; the orchestrator uses the auto model.
+export const MODELS = new Set(['cubeone/auto-eu', ...['architect', 'developer', 'explore', 'general', 'quick',
+  'researcher', 'reviewer'].map((role) => `cubeone/${role}`)]);
 const REASONING_EFFORT = 'low';
 const fail = () => { throw new Error('Router operation unavailable'); };
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -224,7 +227,7 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
     let input;
     try { input = await request.clone().json(); } catch { fail(); }
     if (!input || typeof input !== 'object' || Array.isArray(input)
-      || input.model !== 'cubeone/auto-eu' || !Array.isArray(input.messages)
+      || !MODELS.has(input.model) || !Array.isArray(input.messages)
       || input.stream !== true) fail();
     const output = Object.fromEntries(Object.entries(input).filter(([key]) => FIELDS.has(key)));
     if (output.n !== undefined && output.n !== 1) fail();

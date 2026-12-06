@@ -13,7 +13,7 @@ const SEARCH_SYSTEM = [
 const BUILD_ORCHESTRATION = `This session was planned by the orchestrator and its plan was approved by the user. Carry it out as the orchestrator would:
 - Work through the approved work packages in the plan's order and respect their dependencies. Start independent packages in parallel.
 - Delegate each package with the subagent tool to the agent the plan names: developer for implementation, quick for small mechanical changes, reviewer for an independent review, researcher for external facts, architect for design questions. Give each subagent a self-contained task, because it does not see this conversation.
-- After each implementation package, let reviewer check it against the plan and fix what it reports before you move on.
+- Review sparingly. Let reviewer check only packages that are risky (security, data handling, public interfaces, concurrency) and do it once, ideally over several finished packages together or over the whole change at the end. Never review small, mechanical, documentation or test-only packages. Fix only blocking findings, in at most one fix round, then verify with the tests and the build yourself instead of starting another review.
 - Do small glue changes yourself only when delegating would cost more than the change.
 - At the end, check every acceptance criterion of the plan and report which are met, with evidence.`
 

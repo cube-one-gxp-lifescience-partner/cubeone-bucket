@@ -97,8 +97,9 @@ function run(data, options = {}) {
 
 function assertRoles(config) {
   assert.equal(config.model, `${ROUTER}/${AUTO}`);
-  for (const name of [...ROLES, ...BUILTIN_SUBAGENTS]) {
-    assert.deepEqual(config.agents[name].model, { providerID: ROUTER, model: AUTO }, name);
+  assert.deepEqual(config.agents.orchestrator.model, { providerID: ROUTER, model: AUTO });
+  for (const name of [...ROLES.filter((role) => role !== 'orchestrator'), ...BUILTIN_SUBAGENTS]) {
+    assert.deepEqual(config.agents[name].model, { providerID: ROUTER, model: `cubeone/${name}` }, name);
   }
   for (const name of BUILTIN_SUBAGENTS) {
     assert.deepEqual(Object.keys(config.agents[name]), ['model'], name);
@@ -125,7 +126,14 @@ function assertRouter(config) {
   assert.ok(pluginNamed(config, 'cubeone-router'));
   assert.equal(pluginNamed(config, 'cubeone-auto-pin'), undefined);
   const curated = pluginNamed(config, 'cubeone-vorgaben').options.models;
-  assert.deepEqual(curated[ROUTER], [AUTO]);
+  const roleModels = [...ROLES.filter((role) => role !== 'orchestrator'), ...BUILTIN_SUBAGENTS].map((name) => `cubeone/${name}`);
+  assert.deepEqual(Object.keys(provider.models).sort(), [AUTO, ...roleModels].sort());
+  assert.deepEqual(curated[ROUTER], Object.keys(provider.models));
+  for (const key of roleModels) {
+    const name = key.slice('cubeone/'.length);
+    assert.equal(provider.models[key].name, `${name[0].toUpperCase()}${name.slice(1)} (ZDR, EU)`);
+    assert.deepEqual({ ...provider.models[key], name: undefined }, { ...provider.models[AUTO], name: undefined });
+  }
   assert.deepEqual(curated['openrouter-zdr'], Object.keys(config.providers['openrouter-zdr'].models));
   assert.deepEqual(curated['openrouter-zdr-sale'], Object.keys(config.providers['openrouter-zdr-sale'].models));
 }
@@ -174,7 +182,7 @@ test('managed prompts match agent files and do not describe role variants', () =
   }
   const prompt = managed.agents.orchestrator.system;
   for (const name of ROLES.filter((role) => role !== 'orchestrator')) {
-    assert.ok(prompt.includes(`\`${name}\` (Auto (ZDR, EU)`), name);
+    assert.ok(prompt.includes(`- \`${name}\``), name);
   }
   assert.doesNotMatch(prompt, /variant (Intelligence|Cost|Balanced)|cost tier/i);
 });
@@ -227,7 +235,7 @@ test('missing native EU search drops researcher without changing the router', { 
   assert.equal(result.status, 0, result.output);
   assert.equal(result.config.agents.researcher, undefined);
   assert.equal(result.config.websearch, false);
-  assert.deepEqual(result.config.agents.developer.model, { providerID: ROUTER, model: AUTO });
+  assert.deepEqual(result.config.agents.developer.model, { providerID: ROUTER, model: 'cubeone/developer' });
   assert.ok(!result.config.agents.orchestrator.permissions.some((rule) => rule.resource === 'researcher'));
 });
 
