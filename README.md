@@ -45,7 +45,7 @@ wiki page.
 
 `bucket/opencode-desktop.json` installs only the OpenCode Desktop app and CLI from opencode.ai (version in the manifest).
 `bucket/opencode-cubeone.json` depends on `opencode-desktop` and independently versions the cube one configuration
-(version 1.1.39) from `files/opencode-cubeone-1.1.39.zip`. The ZIP root contains the installer, `managed`, `user`
+(version 1.1.40) from `files/opencode-cubeone-1.1.40.zip`. The ZIP root contains the installer, `managed`, `user`
 and `plugins`, without a `cubeone` subdirectory. Existing installer sync functions are reused.
 Published zips are immutable: every change of the scripts, rules, plugins or configuration needs a new version.
 
@@ -76,9 +76,9 @@ before hashing with .NET, which cuts the copy and verify steps to about 40 % of 
 ZIP 1.1.37 restores the `cubeone-mcp` composer pill after newer OpenCode builds introduced their own MCP UI:
 the plugin GUI now falls back to the current session when none is passed, and its pill uses the unique ID
 `cubeone-mcp` instead of `mcp`, avoiding a collision with the built-in MCP entry.
-ZIP 1.1.39 fixes the Scoop installer call again: `Install-OpenCodeCubeOne.ps1` now accepts the
-`-RequireManagedUpdate` switch passed by the manifest, and when that switch is set it fails hard instead of only
-warning if the managed configuration is outdated but cannot be updated.
+ZIP 1.1.40 fixes the remote Linux payload generation again: `Install-OpenCodeRemote.ps1` now accepts both
+`https://openrouter.ai/api/v1` and `https://eu.openrouter.ai/api/v1` when it injects the Linux key-file reference,
+so Scoop updates no longer fail just because the managed OpenRouter provider uses the global base URL.
 Each SHA-256 is recorded in the configuration manifest; unchanged production dependencies are retained.
 The strict installer checks the actual managed file list and contents before confirming success.
 Desktop updates neither run that installer nor change machine or personal configuration.
