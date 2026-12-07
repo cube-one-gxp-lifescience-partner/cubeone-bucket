@@ -14,6 +14,26 @@ const MAX_TOOLS = 100;
 export const MODELS = new Set(['cubeone/auto-eu', ...['architect', 'developer', 'explore', 'general', 'quick',
   'researcher', 'reviewer'].map((role) => `cubeone/${role}`)]);
 const REASONING_EFFORT = 'low';
+export const CONTEXT_LIMIT_HEADER = 'x-cubeone-context-limit';
+export const CONTEXT_LIMIT_DEFAULT = 200000;
+
+/**
+ * Turn the router context window header into a safe limit.
+ *
+ * A missing or invalid value (non-numeric, zero, negative, fractional) falls back to the default,
+ * and any valid value is capped at the default.
+ *
+ * @param {string|null|undefined} value - Raw header value.
+ * @returns {number} Context limit in tokens, between 1 and CONTEXT_LIMIT_DEFAULT.
+ * @author Marvin Fenßel
+ * @created 07.12.2026
+ * @changelog 07.12.2026 - Initial implementation.
+ */
+export function parseContextLimit(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!/^[1-9][0-9]{0,14}$/.test(text)) return CONTEXT_LIMIT_DEFAULT;
+  return Math.min(CONTEXT_LIMIT_DEFAULT, Number(text));
+}
 const fail = () => { throw new Error('Router operation unavailable'); };
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
