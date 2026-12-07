@@ -45,7 +45,7 @@ wiki page.
 
 `bucket/opencode-desktop.json` installs only the OpenCode Desktop app and CLI from opencode.ai (version in the manifest).
 `bucket/opencode-cubeone.json` depends on `opencode-desktop` and independently versions the cube one configuration
-(version 1.1.42) from `files/opencode-cubeone-1.1.42.zip`. The ZIP root contains the installer, `managed`, `user`
+(version 1.1.43) from `files/opencode-cubeone-1.1.43.zip`. The ZIP root contains the installer, `managed`, `user`
 and `plugins`, without a `cubeone` subdirectory. Existing installer sync functions are reused.
 Published zips are immutable: every change of the scripts, rules, plugins or configuration needs a new version.
 
@@ -76,9 +76,10 @@ before hashing with .NET, which cuts the copy and verify steps to about 40 % of 
 ZIP 1.1.37 restores the `cubeone-mcp` composer pill after newer OpenCode builds introduced their own MCP UI:
 the plugin GUI now falls back to the current session when none is passed, and its pill uses the unique ID
 `cubeone-mcp` instead of `mcp`, avoiding a collision with the built-in MCP entry.
-ZIP 1.1.42 also skips the `skills` copy in the remote Linux shell script when the staged package has no top-level
-`skills` directory. That removes the remaining WSL/Linux rollout warning (`cp: cannot stat .../skills/.`) during
-`Install-OpenCodeRemote.ps1`.
+ZIP 1.1.43 fixes the desktop SSH host updater in `Install-OpenCodeRemote.ps1`: the host list now travels to Node
+through a temporary JSON file instead of a quoted command-line argument, so aliases such as `coding-vm-1` no longer
+break JSON parsing. The script also resolves `ProfilePath` and `SourceDir` through fallbacks before any `Join-Path`
+call, which avoids the later empty-path failure during manual runs.
 Each SHA-256 is recorded in the configuration manifest; unchanged production dependencies are retained.
 The strict installer checks the actual managed file list and contents before confirming success.
 Desktop updates neither run that installer nor change machine or personal configuration.
