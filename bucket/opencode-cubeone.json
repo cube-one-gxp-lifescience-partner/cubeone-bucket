@@ -1,5 +1,5 @@
 {
-    "version": "1.1.38",
+    "version": "1.1.39",
     "description": "cube one OpenCode configuration: managed settings, company rules, plugins and personal configuration seeds",
     "homepage": "https://github.com/cube-one-gxp-lifescience-partner/cubeone-bucket",
     "license": "MIT",
@@ -10,8 +10,8 @@
         "Put the keys in HKLM\\SOFTWARE\\cubeone\\OpenCode. OpenRouterApiKey is for models and everything else. OpenRouterVoiceApiKey is only for dictation. Neither value is part of this package. Set OPENCODE_DISABLE_FREE_MODELS=1, then restart OpenCode.",
         "Personal files in ~\\.config\\opencode are retained. No SSH or WSL setup runs automatically. Uninstalling or updating this package never removes C:\\ProgramData\\opencode."
     ],
-    "url": "https://raw.githubusercontent.com/cube-one-gxp-lifescience-partner/cubeone-bucket/master/files/opencode-cubeone-1.1.38.zip",
-    "hash": "bdb18bddc4401cf7e219b5d54c7bbc836d5ce894ac2609d2e86e29a0f7b4116e",
+    "url": "https://raw.githubusercontent.com/cube-one-gxp-lifescience-partner/cubeone-bucket/master/files/opencode-cubeone-1.1.39.zip",
+    "hash": "607de93c45ecaaae74063c87cb1792f00fe492218cc13a0af2a3f87492059cec",
     "shortcuts": [
         [
             "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
