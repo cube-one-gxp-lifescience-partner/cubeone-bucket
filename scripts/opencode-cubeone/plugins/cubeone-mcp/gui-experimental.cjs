@@ -36,14 +36,37 @@ const CallbackRelay = {
       },
       output: { type: "integer" },
     },
-    off: {
+  },
+  events: {},
+}
+
+// Copy of McpRpc in server.js. The bundle cannot require a sibling file, so a test keeps the two equal.
+const enabledSchema = {
+  type: "object",
+  properties: { enabled: { type: "array", items: { type: "string" } } },
+  required: ["enabled"],
+  additionalProperties: false,
+}
+const McpRpc = {
+  id: "cubeone-mcp.mcp",
+  methods: {
+    getEnabled: {
       input: {
         type: "object",
-        properties: { names: { type: "array", items: { type: "string", maxLength: 256 }, maxItems: 256 } },
-        required: ["names"],
+        properties: { sessionID: { type: "string" } },
+        required: ["sessionID"],
         additionalProperties: false,
       },
-      output: { type: "integer" },
+      output: enabledSchema,
+    },
+    setEnabled: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, server: { type: "string" }, enabled: { type: "boolean" } },
+        required: ["sessionID", "server", "enabled"],
+        additionalProperties: false,
+      },
+      output: enabledSchema,
     },
   },
   events: {},
@@ -59,34 +82,6 @@ const PLUGIN_INTEGRATIONS = [{ id: "redmine", label: "cube project", method: "br
 function labelOf(server) {
   if (server?.name === "cube-note" || server?.title === "Outline") return "cube note"
   return server?.title || server?.name || ""
-}
-
-const OFF_KEY = "cubeone-mcp.off"
-
-/** The names of the servers the user switched off. Without app storage the choice only lasts for this window. */
-function openOffStore(ctx) {
-  let memory = new Set()
-  let stored
-  try {
-    stored = ctx.storage?.store(OFF_KEY, { schema: Schema.String, initial: "[]" })
-  } catch {
-    stored = undefined
-  }
-  return {
-    read() {
-      if (!stored) return new Set(memory)
-      try {
-        const names = JSON.parse(stored.value)
-        return new Set(Array.isArray(names) ? names.filter((name) => typeof name === "string") : [])
-      } catch {
-        return new Set()
-      }
-    },
-    write(names) {
-      memory = new Set(names)
-      stored?.set(JSON.stringify([...names].sort()))
-    },
-  }
 }
 
 const ROW = {
@@ -272,6 +267,7 @@ exports.directoryOf = directoryOf
 exports.callbackService = callbackService
 exports.relayOnServer = relayOnServer
 exports.Callback = Callback
+exports.McpRpc = McpRpc
 exports.externalUrl = externalUrl
 exports.guardPostMessage = guardPostMessage
 
@@ -295,8 +291,7 @@ exports.default = Plugin.define({
       "login.done": "Signed in",
       "login.failed": "Sign-in failed",
       "list.failed": "MCP status unavailable",
-      "hint.off": "Switch off: its tools are no longer sent",
-      "hint.on": "Switch on",
+      "status.chat_off": "off in this chat",
       "toggle.failed": "Switching the MCP server failed",
     },
     de: {
@@ -317,8 +312,7 @@ exports.default = Plugin.define({
       "login.done": "Angemeldet",
       "login.failed": "Anmeldung fehlgeschlagen",
       "list.failed": "MCP-Status nicht abrufbar",
-      "hint.off": "Ausschalten: seine Werkzeuge werden nicht mehr mitgesendet",
-      "hint.on": "Einschalten",
+      "status.chat_off": "in diesem Chat aus",
       "toggle.failed": "MCP-Server konnte nicht umgeschaltet werden",
     },
   },
@@ -336,44 +330,14 @@ exports.default = Plugin.define({
     const loading = new Set()
     const warned = new Set()
 
-    // Servers the user switched off stay off: their tool list and instructions are then not sent with the prompt.
-    // The choice is kept in the app's storage as a JSON list of names and applied again whenever the status is read.
-    const offStore = openOffStore(ctx)
-    const isOff = (name) => offStore.read().has(name)
-    const clientOf = (session) => session.server.client.experimental.mcp
-    const toggle = async (session, name, off) => {
-      const next = offStore.read()
-      if (off) next.add(name)
-      else next.delete(name)
-      offStore.write(next)
-      tellServer(session)
-      try {
-        const input = { server: name, location: { directory: directoryOf(session) } }
-        await (off ? clientOf(session).disconnect(input) : clientOf(session).connect(input))
-      } catch (error) {
-        ctx.toast.show({ variant: "error", title: ctx.t("toggle.failed"), description: message(error) })
-      }
-      await refresh(session)
+    const activeSession = (input) => input?.session ?? ctx.sessions?.current?.()
+    const usableSession = (input) => {
+      const session = activeSession(input)
+      if (!session?.server?.id || !directoryOf(session) || session.pending) return undefined
+      return session
     }
-    // The server plugin needs the same list so it stops announcing sign-ins for servers the user switched off.
-    const tellServer = (session) => {
-      const names = [...offStore.read()]
-      const location = { directory: directoryOf(session) }
-      void Promise.resolve()
-        .then(() => session.server.client.rpc(CallbackRelay).off({ names }, { location }))
-        .catch(() => {})
-    }
-    const applyOff = (session, servers) => {
-      tellServer(session)
-      for (const server of servers) {
-        if (!isOff(server.name) || server.status.status === "disabled") continue
-        const input = { server: server.name, location: { directory: directoryOf(session) } }
-        void clientOf(session).disconnect(input).catch(() => {})
-        server.status = { status: "disabled" }
-      }
-    }
-
-    const keyOf = (session) => `${session.server.id}\n${directoryOf(session)}`
+    // The enabled servers belong to one chat, so the chat id is part of the key.
+    const keyOf = (session) => `${session.server.id}\n${directoryOf(session)}\n${session.id ?? ""}`
     const store = (key, value) => {
       const next = new Map(states())
       next.set(key, value)
@@ -396,6 +360,22 @@ exports.default = Plugin.define({
       })
     }
 
+    // The servers this chat has switched on, or undefined when the plugin cannot say (then every server counts as on).
+    const enabledIn = async (session) => {
+      if (!session.id || typeof session.server.client.rpc !== "function") return undefined
+      try {
+        const rpc = session.server.client.rpc(McpRpc)
+        const result = await rpc.getEnabled(
+          { sessionID: session.id },
+          { location: { directory: directoryOf(session) }, signal: ctx.signal },
+        )
+        return new Set(result.enabled)
+      } catch (error) {
+        console.warn("cubeone-mcp: enabled servers unavailable:", message(error))
+        return undefined
+      }
+    }
+
     const refresh = async (session) => {
       if (!directoryOf(session)) return
       const key = keyOf(session)
@@ -405,10 +385,10 @@ exports.default = Plugin.define({
         const location = { directory: directoryOf(session) }
         const listed = await session.server.client.mcp.list({ location })
         const servers = listed?.data ?? []
-        applyOff(session, servers)
         const integrations = await pluginIntegrations(session.server.client, location)
-        store(key, { servers, integrations, at: Date.now() })
-        warn(session, key, servers)
+        const enabled = await enabledIn(session)
+        store(key, { servers, integrations, enabled, at: Date.now() })
+        warn(session, key, enabled ? servers.filter((server) => enabled.has(server.name)) : servers)
       } catch (error) {
         store(key, { servers: [], error: message(error), at: Date.now() })
       } finally {
@@ -569,16 +549,32 @@ exports.default = Plugin.define({
       }
     }
 
+    const switchServer = async (session, name, on) => {
+      const key = keyOf(session)
+      try {
+        const rpc = session.server.client.rpc(McpRpc)
+        const result = await rpc.setEnabled(
+          { sessionID: session.id, server: name, enabled: on },
+          { location: { directory: directoryOf(session) }, signal: ctx.signal },
+        )
+        const current = states().get(key)
+        if (current && !current.error) store(key, { ...current, enabled: new Set(result.enabled) })
+      } catch (error) {
+        ctx.toast.show({ variant: "error", title: ctx.t("toggle.failed"), description: message(error) })
+      }
+    }
+
     const timer = setInterval(() => {
       const session = ctx.sessions.current()
       if (session) void refresh(session)
     }, REFRESH_MS)
 
     ctx.add(ComposerPill, {
-      id: "mcp",
+      id: "cubeone-mcp",
       order: -10,
       show: (input) => {
-        const session = input.session
+        const session = usableSession(input)
+        if (!session) return undefined
         const state = states().get(keyOf(session))
         if (!state) {
           queueMicrotask(() => void refresh(session))
@@ -587,7 +583,9 @@ exports.default = Plugin.define({
         if (state.error) {
           return { label: ctx.t("pill"), icon: "mcp", tone: "danger", title: ctx.t("list.failed"), rows: [{ id: "error", label: state.error, icon: "circle-xmark", tone: "danger" }, { id: "refresh", label: ctx.t("refresh"), icon: "refresh", run: () => void refresh(session) }] }
         }
-        const enabled = state.servers.filter((server) => server.status.status !== "disabled")
+        // A server the chat has not switched on counts as off, whatever its connection says.
+        const isOn = (server) => !state.enabled || state.enabled.has(server.name)
+        const enabled = state.servers.filter((server) => isOn(server) && server.status.status !== "disabled")
         const integrations = state.integrations ?? []
         const total = enabled.length + integrations.length
         const connected = enabled.filter((server) => server.status.status === "connected").length
@@ -600,24 +598,31 @@ exports.default = Plugin.define({
               ? "success"
               : undefined
         const rows = state.servers.map((server) => {
+          const id = `server:${server.name}`
+          if (!isOn(server)) {
+            return {
+              id,
+              label: labelOf(server),
+              icon: ROW.disabled.icon,
+              detail: ctx.t("status.chat_off"),
+              run: () => void switchServer(session, server.name, true),
+            }
+          }
           const look = ROW[server.status.status] ?? ROW.pending
           const status = server.status.status
-          return {
-            id: `server:${server.name}`,
-            label: labelOf(server),
-            icon: look.icon,
-            tone: look.tone,
-            detail: ctx.t(look.key),
-            title: status === "connected" ? ctx.t("hint.off") : status === "disabled" ? ctx.t("hint.on") : undefined,
-            run:
-              status === "needs_auth"
-                ? () => void login(session, server.name)
-                : status === "connected"
-                  ? () => void toggle(session, server.name, true)
-                  : status === "disabled" || status === "failed"
-                    ? () => void toggle(session, server.name, false)
-                    : undefined,
+          // Signing in or reconnecting comes first; a server that needs neither can be switched off again.
+          let run
+          if (status === "needs_auth") {
+            run = () => void login(session, server.name)
+          } else if (status === "failed") {
+            run = () => void session.server.client.experimental.mcp
+              .connect({ server: server.name, location: { directory: directoryOf(session) } })
+              .catch((error) => ctx.toast.show({ variant: "error", title: ctx.t("login.failed"), description: message(error) }))
+              .then(() => refresh(session))
+          } else if (state.enabled) {
+            run = () => void switchServer(session, server.name, false)
           }
+          return { id, label: labelOf(server), icon: look.icon, tone: look.tone, detail: ctx.t(look.key), run }
         })
         for (const item of integrations) {
           rows.push({

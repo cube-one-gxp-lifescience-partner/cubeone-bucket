@@ -259,10 +259,11 @@ test("the plugin registers the model filter only when models are configured", as
   await plugin.setup(bare.ctx)
 })
 
-test("the managed config curates exactly the models it defines", () => {
+test("the managed config enables router mode and curates exactly the models it defines", () => {
   const text = readFileSync(path.join(root, "managed", "opencode.jsonc"), "utf8")
   const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, ""))
   const vorgaben = config.plugins.find((entry) => entry.package?.endsWith("/cubeone-vorgaben"))
+  assert.equal(vorgaben.options.router.baseURL, "https://router.cubeone.de")
   for (const [providerID, provider] of Object.entries(config.providers)) {
     assert.deepEqual(vorgaben.options.models[providerID], Object.keys(provider.models))
   }

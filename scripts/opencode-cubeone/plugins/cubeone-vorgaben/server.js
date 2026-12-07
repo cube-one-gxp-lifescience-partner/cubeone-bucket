@@ -1,7 +1,14 @@
+import { createHash, createHmac } from "node:crypto"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import disabledSync from "./disabled-sync.cjs"
 import os from "node:os"
 import path from "node:path"
+import { createBoundedMatcher } from "./bounded-match.js"
+import { resolveRouterKey } from "./key.js"
+import { resolvePrincipal } from "./principal.js"
+import { loadRouterRules } from "./router-rules.js"
+import { createRouterRulesCache } from "./router-rules-cache.js"
+import { createWarn } from "./warn.js"
 import {
   FILE_TOOLS,
   WRITING_TOOLS,
@@ -117,151 +124,683 @@ function stamp(dirs) {
     .join("|")
 }
 
-export default {
-  id: "cubeone-vorgaben",
-  async setup(ctx) {
-    const dirs = Array.isArray(ctx.options?.dirs) ? ctx.options.dirs.filter((dir) => typeof dir === "string") : []
-    const gate = ctx.options?.gate !== false
-    const rulesOptional = typeof ctx.options?.rulesOptional === "string" ? ctx.options.rulesOptional : undefined
-    const disabledFile = typeof ctx.options?.disabledFile === "string" ? ctx.options.disabledFile : undefined
-    if (ctx.rpc?.register) {
-      await ctx.rpc.register(disabledSync.DisabledSync, {
-        replace: async (ids) => disabledSync.replaceDisabled(ids, disabledFile),
-      })
-    }
-    const curated = curatedModels(ctx.options?.models)
-    if (Object.keys(curated).length) await ctx.model.transform((draft) => disableUncurated(draft, curated))
-
-    let rules = loadRules(dirs)
-    // A vorgabe can only be disabled if it is not also managed: the first folder in dirs always wins.
-    let mandatoryIds = new Set(loadRules(dirs.slice(0, 1)).map((rule) => rule.id))
-    let loadedStamp = stamp(dirs)
-    let checkedAt = Date.now()
-    const currentRules = () => {
-      if (Date.now() - checkedAt > RELOAD_MS) {
-        checkedAt = Date.now()
-        const next = stamp(dirs)
-        if (next !== loadedStamp) {
-          loadedStamp = next
-          rules = loadRules(dirs)
-          mandatoryIds = new Set(loadRules(dirs.slice(0, 1)).map((rule) => rule.id))
-        }
-      }
-      const disabled = readDisabled(disabledFile)
-      return disabled.size ? rules.filter((rule) => mandatoryIds.has(rule.id) || !disabled.has(rule.id)) : rules
-    }
-
-    let always = loadAlways(rulesOptional)
-    let alwaysStamp = rulesOptional ? stamp([rulesOptional]) : ""
-    let alwaysCheckedAt = Date.now()
-    const currentAlways = () => {
-      if (!rulesOptional) return []
-      if (Date.now() - alwaysCheckedAt > RELOAD_MS) {
-        alwaysCheckedAt = Date.now()
-        const next = stamp([rulesOptional])
-        if (next !== alwaysStamp) {
-          alwaysStamp = next
-          always = loadAlways(rulesOptional)
-        }
-      }
-      const disabled = readDisabled(disabledFile)
-      return disabled.size ? always.filter((rule) => !disabled.has(rule.id)) : always
-    }
-
-    const sessions = new Map()
-    const stateOf = (sessionID) => {
-      let state = sessions.get(sessionID)
-      if (!state) {
-        // matched keeps every rule that applied this session. A compacted history or a dropped tool
-        // error would otherwise forget it, and the next step would edit without the text.
-        state = { visible: new Set(), shown: new Set(), matched: new Map(), directory: undefined }
-        sessions.set(sessionID, state)
-      }
-      return state
-    }
-    const note = (state, hits) => {
-      for (const hit of hits) {
-        const previous = state.matched.get(hit.rule.id)
-        if (!previous) {
-          state.matched.set(hit.rule.id, { rule: hit.rule, files: [...hit.files] })
-          continue
-        }
-        for (const file of hit.files) if (!previous.files.includes(file)) previous.files.push(file)
-      }
-    }
-    const directoryOf = async (sessionID, state) => {
-      if (state.directory === undefined) {
-        const info = await ctx.session.get({ sessionID }).catch(() => undefined)
-        state.directory = info?.location?.directory ?? info?.directory ?? ctx.location?.directory ?? ""
-      }
-      return state.directory
-    }
-    const known = (state, id) => state.visible.has(id) || state.shown.has(id)
-
-    await ctx.session.hook("context", (input) => {
-      const state = stateOf(input.sessionID)
-      state.visible = visibleRules(input.messages)
-      state.shown.clear()
-      // A rule that already matched stays due until its full text is in the conversation again.
-      // Putting it here, before any tool runs, is what the model reads even when the earlier
-      // tool error was dropped or the history was compacted.
-      const due = []
-      for (const hit of state.matched.values()) {
-        if (state.visible.has(hit.rule.id)) continue
-        due.push(hit)
-        state.shown.add(hit.rule.id)
-      }
-      // Every session, fresh from disk each time: an off switch in the GUI takes effect on the very next message.
-      const active = currentAlways()
-      const parts = []
-      if (active.length) parts.push(active.map((rule) => rule.body).join("\n\n"))
-      if (due.length) parts.push(due.map((hit) => fullBlock(hit.rule, hit.files)).join("\n\n"))
-      if (parts.length) input.system = [...(input.system ?? []), { type: "text", text: parts.join("\n\n") }]
+/** The local rule folders and the disabled file: used whenever `router` is missing or false. */
+async function setupLegacy(ctx) {
+  const dirs = Array.isArray(ctx.options?.dirs) ? ctx.options.dirs.filter((dir) => typeof dir === "string") : []
+  const gate = ctx.options?.gate !== false
+  const rulesOptional = typeof ctx.options?.rulesOptional === "string" ? ctx.options.rulesOptional : undefined
+  const disabledFile = typeof ctx.options?.disabledFile === "string" ? ctx.options.disabledFile : undefined
+  if (ctx.rpc?.register) {
+    await ctx.rpc.register(disabledSync.DisabledSync, {
+      replace: async (ids) => disabledSync.replaceDisabled(ids, disabledFile),
     })
+  }
 
-    // A first change to a file whose rule the model has not seen yet does not run. The error carries the rule, so
-    // the retry is made with it in view.
-    await ctx.tool.hook("execute.before", async (input) => {
-      if (!gate || !WRITING_TOOLS.has(input.tool)) return
-      const active = currentRules()
-      if (!active.length) return
+  let rules = loadRules(dirs)
+  // A vorgabe can only be disabled if it is not also managed: the first folder in dirs always wins.
+  let mandatoryIds = new Set(loadRules(dirs.slice(0, 1)).map((rule) => rule.id))
+  let loadedStamp = stamp(dirs)
+  let checkedAt = Date.now()
+  const currentRules = () => {
+    if (Date.now() - checkedAt > RELOAD_MS) {
+      checkedAt = Date.now()
+      const next = stamp(dirs)
+      if (next !== loadedStamp) {
+        loadedStamp = next
+        rules = loadRules(dirs)
+        mandatoryIds = new Set(loadRules(dirs.slice(0, 1)).map((rule) => rule.id))
+      }
+    }
+    const disabled = readDisabled(disabledFile)
+    return disabled.size ? rules.filter((rule) => mandatoryIds.has(rule.id) || !disabled.has(rule.id)) : rules
+  }
+
+  let always = loadAlways(rulesOptional)
+  let alwaysStamp = rulesOptional ? stamp([rulesOptional]) : ""
+  let alwaysCheckedAt = Date.now()
+  const currentAlways = () => {
+    if (!rulesOptional) return []
+    if (Date.now() - alwaysCheckedAt > RELOAD_MS) {
+      alwaysCheckedAt = Date.now()
+      const next = stamp([rulesOptional])
+      if (next !== alwaysStamp) {
+        alwaysStamp = next
+        always = loadAlways(rulesOptional)
+      }
+    }
+    const disabled = readDisabled(disabledFile)
+    return disabled.size ? always.filter((rule) => !disabled.has(rule.id)) : always
+  }
+
+  const sessions = new Map()
+  const stateOf = (sessionID) => {
+    let state = sessions.get(sessionID)
+    if (!state) {
+      // matched keeps every rule that applied this session. A compacted history or a dropped tool
+      // error would otherwise forget it, and the next step would edit without the text.
+      state = { visible: new Set(), shown: new Set(), matched: new Map(), directory: undefined }
+      sessions.set(sessionID, state)
+    }
+    return state
+  }
+  const note = (state, hits) => {
+    for (const hit of hits) {
+      const previous = state.matched.get(hit.rule.id)
+      if (!previous) {
+        state.matched.set(hit.rule.id, { rule: hit.rule, files: [...hit.files] })
+        continue
+      }
+      for (const file of hit.files) if (!previous.files.includes(file)) previous.files.push(file)
+    }
+  }
+  const directoryOf = async (sessionID, state) => {
+    if (state.directory === undefined) {
+      const info = await ctx.session.get({ sessionID }).catch(() => undefined)
+      state.directory = info?.location?.directory ?? info?.directory ?? ctx.location?.directory ?? ""
+    }
+    return state.directory
+  }
+  const known = (state, id) => state.visible.has(id) || state.shown.has(id)
+
+  await ctx.session.hook("context", (input) => {
+    const state = stateOf(input.sessionID)
+    state.visible = visibleRules(input.messages)
+    state.shown.clear()
+    // A rule that already matched stays due until its full text is in the conversation again.
+    // Putting it here, before any tool runs, is what the model reads even when the earlier
+    // tool error was dropped or the history was compacted.
+    const due = []
+    for (const hit of state.matched.values()) {
+      if (state.visible.has(hit.rule.id)) continue
+      due.push(hit)
+      state.shown.add(hit.rule.id)
+    }
+    // Every session, fresh from disk each time: an off switch in the GUI takes effect on the very next message.
+    const active = currentAlways()
+    const parts = []
+    if (active.length) parts.push(active.map((rule) => rule.body).join("\n\n"))
+    if (due.length) parts.push(due.map((hit) => fullBlock(hit.rule, hit.files)).join("\n\n"))
+    if (parts.length) input.system = [...(input.system ?? []), { type: "text", text: parts.join("\n\n") }]
+  })
+
+  // A first change to a file whose rule the model has not seen yet does not run. The error carries the rule, so
+  // the retry is made with it in view.
+  await ctx.tool.hook("execute.before", async (input) => {
+    if (!gate || !WRITING_TOOLS.has(input.tool)) return
+    const active = currentRules()
+    if (!active.length) return
+    const state = stateOf(input.sessionID)
+    const { files, written } = touched(input.tool, input.input)
+    const hits = applicable(active, files, written, await directoryOf(input.sessionID, state))
+    note(state, hits)
+    const missing = hits.filter((hit) => !known(state, hit.rule.id))
+    if (!missing.length) return
+    for (const hit of missing) state.shown.add(hit.rule.id)
+    throw new Error(
+      [
+        "Dieser Schritt wurde nicht ausgeführt, weil für die Datei eine Vorgabe gilt, die noch nicht im Kontext stand.",
+        "Lies die Vorgabe und wiederhole den Schritt so, dass er ihr entspricht.",
+        "",
+        ...missing.map((hit) => fullBlock(hit.rule, hit.files)),
+      ].join("\n"),
+    )
+  })
+
+  await ctx.tool.hook("execute.after", async (input) => {
+    if (input.status !== "completed" || !FILE_TOOLS.has(input.tool)) return
+    const active = currentRules()
+    if (!active.length) return
+    try {
       const state = stateOf(input.sessionID)
       const { files, written } = touched(input.tool, input.input)
-      const hits = applicable(active, files, written, await directoryOf(input.sessionID, state))
+      const text = input.tool === "read" ? resultText(input.result) : written
+      const hits = applicable(active, files, text, await directoryOf(input.sessionID, state))
       note(state, hits)
-      const missing = hits.filter((hit) => !known(state, hit.rule.id))
-      if (!missing.length) return
-      for (const hit of missing) state.shown.add(hit.rule.id)
-      throw new Error(
-        [
-          "Dieser Schritt wurde nicht ausgeführt, weil für die Datei eine Vorgabe gilt, die noch nicht im Kontext stand.",
-          "Lies die Vorgabe und wiederhole den Schritt so, dass er ihr entspricht.",
-          "",
-          ...missing.map((hit) => fullBlock(hit.rule, hit.files)),
-        ].join("\n"),
-      )
-    })
-
-    await ctx.tool.hook("execute.after", async (input) => {
-      if (input.status !== "completed" || !FILE_TOOLS.has(input.tool)) return
-      const active = currentRules()
-      if (!active.length) return
-      try {
-        const state = stateOf(input.sessionID)
-        const { files, written } = touched(input.tool, input.input)
-        const text = input.tool === "read" ? resultText(input.result) : written
-        const hits = applicable(active, files, text, await directoryOf(input.sessionID, state))
-        note(state, hits)
-        if (!hits.length) return
-        const blocks = hits.map((hit) => {
-          if (known(state, hit.rule.id)) return referenceBlock(hit.rule, hit.files)
-          state.shown.add(hit.rule.id)
-          return fullBlock(hit.rule, hit.files)
-        })
-        input.result = withAppended(input.result, blocks.join("\n\n"))
-      } catch {
-        return
-      }
-    })
-  },
+      if (!hits.length) return
+      const blocks = hits.map((hit) => {
+        if (known(state, hit.rule.id)) return referenceBlock(hit.rule, hit.files)
+        state.shown.add(hit.rule.id)
+        return fullBlock(hit.rule, hit.files)
+      })
+      input.result = withAppended(input.result, blocks.join("\n\n"))
+    } catch {
+      return
+    }
+  })
 }
+
+const ROUTER = "https://router.cubeone.de"
+const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const SUBJECT = /^[A-Za-z0-9][A-Za-z0-9_-]{21,79}$/
+const CHOICE_PREFIX = "router-choices/v1/"
+const FIRST_ATTEMPT_MS = 15000
+const MATCH_TEXT_LIMIT = 200_000
+const MODEL_HOOKS = ["context", "compaction", "generate", "title"]
+const UNAVAILABLE = "Router-Vorgaben nicht verfügbar. Router-Konfiguration, MODEL_ROUTER_KEY und CUBEONE_PRINCIPAL prüfen."
+const INVALID_CHOICE = "Diese Vorgabe lässt sich nicht umschalten."
+const STALE_NOTICE = "Hinweis: Die Router-Vorgaben stammen aus einem zwischengespeicherten Stand und können veraltet sein."
+const STALE_WARNING = "cubeone-vorgaben: Router-Vorgaben stammen aus einem zwischengespeicherten Stand."
+const SESSION_FILES = ["diese Sitzung"]
+const EARLIER_FILES = ["einen früheren Treffer"]
+const unavailable = () => new Error(UNAVAILABLE)
+const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+const ignore = (run) => {
+  try {
+    void Promise.resolve(run()).catch(() => {})
+  } catch {
+    // Cleanup and background refreshes must not turn into hook failures.
+  }
+}
+
+// Keep in sync with gui-experimental.cjs: the GUI bundle cannot import this file.
+const nameSchema = { type: "string" }
+const snapshotSchema = {
+  type: "object",
+  properties: {
+    rules: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { name: nameSchema, title: { type: "string" }, optional: { type: "boolean" } },
+        required: ["name", "title", "optional"],
+        additionalProperties: false,
+      },
+    },
+    disabled: { type: "array", items: nameSchema },
+  },
+  required: ["rules", "disabled"],
+  additionalProperties: false,
+}
+export const RulesRpc = {
+  id: "cubeone-vorgaben.rules",
+  methods: {
+    list: {
+      input: { type: "object", properties: {}, required: [], additionalProperties: false },
+      output: snapshotSchema,
+    },
+    setDisabled: {
+      input: {
+        type: "object",
+        properties: { name: nameSchema, disabled: { type: "boolean" } },
+        required: ["name", "disabled"],
+        additionalProperties: false,
+      },
+      output: {
+        ...snapshotSchema,
+        properties: { ...snapshotSchema.properties, profileFailures: { type: "integer", minimum: 0 } },
+      },
+    },
+  },
+  events: {},
+}
+
+/**
+ * RPC handlers for the Richtlinien GUI. They return names, titles and the optional flag only, never rule text.
+ * Only an optional rule of the current snapshot can be switched; switches run one after the other.
+ *
+ * @param {Object} deps - Either `getSnapshot` and `setChoice`, or `getRules`, `readDisabled` and `writeDisabled`.
+ * @param {Function} [deps.getSnapshot] - Resolves `{ rules, disabled, scope }` for the current identity.
+ * @param {Function} [deps.setChoice] - Stores one choice: `(scope, name, disabled)`.
+ * @param {Function} [deps.getRules] - Resolves `[{ name, title, optional }]`.
+ * @param {Function} [deps.readDisabled] - Resolves the complete set of disabled names.
+ * @param {Function} [deps.writeDisabled] - Stores the complete set of disabled names.
+ * @returns {Object} Async `list` and `setDisabled` handlers.
+ * @author Marvin Fenßel
+ * @created 05.12.2026
+ * @changelog 05.12.2026 - Initial implementation.
+ */
+export function createRouterRulesRpc(deps) {
+  const getSnapshot =
+    typeof deps.getSnapshot === "function"
+      ? deps.getSnapshot
+      : async () => ({ rules: await deps.getRules(), disabled: await deps.readDisabled(), scope: undefined })
+  const setChoice =
+    typeof deps.setChoice === "function"
+      ? deps.setChoice
+      : async (_scope, name, disabled) => {
+          const current = new Set(await deps.readDisabled())
+          if (disabled) current.add(name)
+          else current.delete(name)
+          await deps.writeDisabled(current)
+        }
+  const read = async () => {
+    try {
+      const snapshot = await getSnapshot()
+      if (!record(snapshot) || !Array.isArray(snapshot.rules)) throw unavailable()
+      const rules = snapshot.rules.map((rule) => {
+        if (!record(rule) || typeof rule.name !== "string" || !NAME.test(rule.name) || typeof rule.title !== "string") {
+          throw unavailable()
+        }
+        return { name: rule.name, title: rule.title, optional: rule.optional === true }
+      })
+      return { rules, disabled: new Set(snapshot.disabled ?? []), scope: snapshot.scope }
+    } catch {
+      throw unavailable()
+    }
+  }
+  const view = ({ rules, disabled }) => ({
+    rules,
+    disabled: rules.filter((rule) => rule.optional && disabled.has(rule.name)).map((rule) => rule.name),
+  })
+  let tail = Promise.resolve()
+  return {
+    list: async () => view(await read()),
+    setDisabled: async (input) => {
+      if (!record(input) || typeof input.name !== "string" || !NAME.test(input.name) || typeof input.disabled !== "boolean") {
+        throw new Error(INVALID_CHOICE)
+      }
+      const { name, disabled } = input
+      const run = tail.then(async () => {
+        const current = await read()
+        if (!current.rules.find((rule) => rule.name === name)?.optional) throw new Error(INVALID_CHOICE)
+        try {
+          await setChoice(current.scope, name, disabled)
+        } catch {
+          throw unavailable()
+        }
+        return view(await read())
+      })
+      tail = run.catch(() => {})
+      return run
+    },
+  }
+}
+
+function ruleBody(markdown) {
+  const text = markdown.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n")
+  const front = /^---\n[\s\S]*?\n---\n/.exec(text)
+  return (front ? text.slice(front[0].length) : text).trim()
+}
+
+/** A rule from the router snapshot in the shape vorgaben.js and the matcher expect, plus a version of its text. */
+function routerRule(item) {
+  if (
+    !record(item) || typeof item.name !== "string" || !NAME.test(item.name) || typeof item.title !== "string"
+    || typeof item.markdown !== "string" || typeof item.optional !== "boolean" || !Array.isArray(item.paths)
+    || item.paths.some((pattern) => typeof pattern !== "string")
+    || (item.content !== null && typeof item.content !== "string")
+  ) {
+    throw unavailable()
+  }
+  return {
+    id: item.name,
+    name: item.name,
+    title: item.title,
+    optional: item.optional,
+    patterns: [...item.paths],
+    content: item.content,
+    conditional: item.paths.length > 0 || item.content !== null,
+    body: ruleBody(item.markdown),
+    version: createHash("sha256")
+      .update(JSON.stringify([item.title, item.paths, item.content, item.optional, item.markdown]))
+      .digest("hex"),
+  }
+}
+
+/**
+ * Router mode. Rules come from the router through an identity-bound cache; local folders are not read.
+ * A conditional rule a session has hit is put into the system prompt by every model hook. A write passes only
+ * after the `context` hook has put the current version of every such rule into the prompt. Without a usable
+ * snapshot, identity or matcher every hook fails closed with the same sanitized message.
+ */
+async function setupRouter(ctx, deps) {
+  const warn = deps.warn ?? createWarn()
+  const router = record(deps.router) ? deps.router : {}
+  // The same key lookup as the router plugin: variable, registry, key file.
+  const lookupKey = deps.resolveKey ?? resolveRouterKey
+  const lookupPrincipal = deps.resolvePrincipal ?? resolvePrincipal
+  const credentials =
+    router.credentials ?? deps.credentials ?? (async () => ({ token: lookupKey(), subject: await lookupPrincipal() }))
+  const option = ctx.options.router
+  const configured = option === true || (record(option) && option.baseURL === ROUTER)
+  let matcher
+  let ownMatcher
+  if (Object.hasOwn(deps, "matchRouterRules")) matcher = deps.matchRouterRules
+  else if (configured) {
+    matcher = (deps.createMatcher ?? (() => createBoundedMatcher()))()
+    ownMatcher = matcher
+  }
+  const enabled = configured && typeof matcher === "function"
+  const storage = ctx.storage
+  // Shared by the sources this setup creates, so a recreated source keeps the hourly download interval.
+  const attemptState = new Map()
+  const createSource =
+    deps.createRouterSource ??
+    (async () =>
+      createRouterRulesCache({
+        credentials,
+        storage,
+        attemptState,
+        load:
+          router.load ??
+          ((captured) =>
+            loadRouterRules({
+              fetch: deps.fetch ?? globalThis.fetch,
+              token: () => captured.token,
+              subject: () => captured.subject,
+            })),
+        monotonicNow: router.monotonicNow,
+        setTimeout: router.setTimeout ?? deps.setTimeout ?? globalThis.setTimeout,
+        clearTimeout: router.clearTimeout ?? deps.clearTimeout ?? globalThis.clearTimeout,
+      }))
+
+  let stopped = false
+  let boundScope
+  let entry
+  const sessions = new Map()
+  const directories = new Map()
+
+  const disposeEntry = (item) => {
+    if (!item || item.disposed) return
+    item.disposed = true
+    if (item.source) ignore(() => item.source.dispose?.())
+  }
+  const startEntry = (scope) => {
+    disposeEntry(entry)
+    const item = { scope, source: undefined, failed: false, disposed: false }
+    item.ready = (async () => {
+      try {
+        const source = await createSource({ credentials, storage, attemptState })
+        if (!source || typeof source.getSnapshot !== "function") throw unavailable()
+        if (item.disposed || stopped) {
+          ignore(() => source.dispose?.())
+          return undefined
+        }
+        item.source = source
+        return source
+      } catch {
+        item.failed = true
+        return undefined
+      }
+    })()
+    entry = item
+  }
+  // Every use checks the identity. A failure keeps the session hits but drops the source; another identity
+  // discards the hits of every session, even if the earlier identity returns.
+  const identify = async () => {
+    let supplied
+    try {
+      supplied = await credentials()
+    } catch {
+      supplied = undefined
+    }
+    if (stopped) throw unavailable()
+    if (
+      !record(supplied) || typeof supplied.token !== "string" || !supplied.token || /[^\x21-\x7e]/.test(supplied.token)
+      || typeof supplied.subject !== "string" || !SUBJECT.test(supplied.subject)
+    ) {
+      warn("credentials")
+      disposeEntry(entry)
+      entry = undefined
+      throw unavailable()
+    }
+    const scope = createHmac("sha256", supplied.token)
+      .update("cubeone-vorgaben-choices/v1\0")
+      .update(supplied.subject)
+      .digest("hex")
+    if (scope !== boundScope) {
+      boundScope = scope
+      sessions.clear()
+      startEntry(scope)
+    } else if (!entry || entry.failed) startEntry(scope)
+    return { scope, item: entry }
+  }
+  const choiceKey = (scope, name) => `${CHOICE_PREFIX}${scope}/${name}`
+  const readChoices = async (scope, rules) => {
+    if (typeof storage?.get !== "function") throw unavailable()
+    try {
+      const optional = rules.filter((rule) => rule.optional)
+      const values = await Promise.all(optional.map((rule) => storage.get(choiceKey(scope, rule.id))))
+      return new Set(optional.filter((_rule, index) => values[index] === true).map((rule) => rule.id))
+    } catch {
+      throw unavailable()
+    }
+  }
+  const timers = {
+    set: router.setTimeout ?? deps.setTimeout ?? globalThis.setTimeout,
+    clear: router.clearTimeout ?? deps.clearTimeout ?? globalThis.clearTimeout,
+  }
+  // Resolves when the promise settles or after `ms`, whichever comes first.
+  const waitFor = (promise, ms) => new Promise((resolve) => {
+    const timeout = timers.set(resolve, ms)
+    const done = () => { timers.clear(timeout); resolve() }
+    Promise.resolve(promise).then(done, done)
+  })
+  const invalidated = (source) => typeof source.isInvalidated === "function" && source.isInvalidated() === true
+  // `waitFirst` is for the Richtlinien window only; the hooks stay fail-closed while the first download runs.
+  const load = async (waitFirst = false) => {
+    if (!enabled) throw unavailable()
+    const { scope, item } = await identify()
+    const source = await item.ready
+    if (!source) throw unavailable()
+    ignore(() => source.refresh?.())
+    let snapshot
+    try {
+      snapshot = await source.getSnapshot()
+      // The first read must not fail only because the first download is still running.
+      if (waitFirst && record(snapshot) && snapshot.rules === null && !invalidated(source)
+        && typeof source.firstAttempt === "function") {
+        await waitFor(source.firstAttempt(), FIRST_ATTEMPT_MS)
+        snapshot = await source.getSnapshot()
+      }
+    } catch {
+      throw unavailable()
+    }
+    if (record(snapshot) && snapshot.rules === null) {
+      if (invalidated(source)) {
+        // The cache never recovers; the next identify() builds a new source with the shared attempt state.
+        item.failed = true
+        warn("invalidated")
+      } else warn("download")
+    }
+    if (!record(snapshot) || !Array.isArray(snapshot.rules)) throw unavailable()
+    const rules = snapshot.rules.map(routerRule)
+    const disabled = await readChoices(scope, rules)
+    const active = rules.filter((rule) => !disabled.has(rule.id))
+    return {
+      scope,
+      rules,
+      disabled,
+      active,
+      byId: new Map(rules.map((rule) => [rule.id, rule])),
+      activeIds: new Set(active.map((rule) => rule.id)),
+      stale: snapshot.status !== "ready",
+      stamp: JSON.stringify([rules.map((rule) => [rule.id, rule.version]), [...disabled].sort()]),
+    }
+  }
+  // The final check of an operation: same identity and the same rules as when it started.
+  const settle = async (current) => {
+    const after = await load()
+    if (after.scope !== current.scope || after.stamp !== current.stamp) throw unavailable()
+  }
+  const stateOf = (sessionID) => {
+    let state = sessions.get(sessionID)
+    if (!state) {
+      state = { hits: new Map(), injected: new Map() }
+      sessions.set(sessionID, state)
+    }
+    return state
+  }
+  const remember = (state, rule) => {
+    state.hits.set(rule.id, { version: rule.version, seen: state.hits.get(rule.id)?.seen ?? false })
+  }
+  const directoryOf = async (sessionID) => {
+    if (!directories.has(sessionID)) {
+      let info
+      try {
+        info = await ctx.session.get?.({ sessionID })
+      } catch {
+        info = undefined
+      }
+      const directory = info?.location?.directory ?? info?.directory ?? ctx.location?.directory
+      directories.set(sessionID, typeof directory === "string" && directory ? directory : undefined)
+    }
+    return directories.get(sessionID)
+  }
+  const matchRules = async (current, files, text, directory) => {
+    const candidates = current.active.filter((rule) => rule.conditional)
+    if (!candidates.length) return []
+    let result
+    try {
+      result = await matcher(candidates, files, text.slice(0, MATCH_TEXT_LIMIT), directory)
+    } catch {
+      throw unavailable()
+    }
+    if (!Array.isArray(result)) throw unavailable()
+    const byId = new Map(candidates.map((rule) => [rule.id, rule]))
+    return result.flatMap((hit) => {
+      const rule = byId.get(hit?.rule?.id)
+      if (!rule) return []
+      const valid = Array.isArray(hit.files) && hit.files.length && hit.files.every((file) => typeof file === "string")
+      return [{ rule, files: valid ? hit.files : ["(Inhalt)"] }]
+    })
+  }
+
+  // Hits of rules that were never in a context and have changed or disappeared since are dropped. Hits that
+  // were in a context stay by name: the model has seen an earlier version, so it gets the current one.
+  const planContext = (state, current) => {
+    const included = []
+    const dropped = []
+    for (const [id, hit] of state?.hits ?? []) {
+      const rule = current.byId.get(id)
+      if (!hit.seen && rule?.version !== hit.version) dropped.push(id)
+      else if (rule?.conditional && current.activeIds.has(id)) included.push(rule)
+    }
+    return { included, dropped }
+  }
+  const systemText = (current, included) => {
+    const parts = []
+    if (current.stale) parts.push(STALE_NOTICE)
+    const always = current.active.filter((rule) => !rule.conditional)
+    if (always.length) parts.push(always.map((rule) => rule.body).join("\n\n"))
+    for (const rule of included) parts.push(fullBlock(rule, SESSION_FILES))
+    return parts.join("\n\n")
+  }
+  // Only the agent's `context` hook counts as seen. Compaction, generate and title get the same text.
+  const modelHook = (kind) => async (input) => {
+    const sessionID = input?.sessionID
+    try {
+      const current = await load()
+      if (current.stale) warn(STALE_WARNING)
+      const planned = sessions.get(sessionID)
+      const { included, dropped } = planContext(planned, current)
+      const { scope } = await identify()
+      if (scope !== current.scope || sessions.get(sessionID) !== planned) throw unavailable()
+      const text = systemText(current, included)
+      input.system = [...(input.system ?? []), ...(text ? [{ type: "text", text }] : [])]
+      if (kind !== "context") return
+      const state = stateOf(sessionID)
+      for (const id of dropped) state.hits.delete(id)
+      for (const rule of included) state.hits.set(rule.id, { version: rule.version, seen: true })
+      state.injected = new Map(included.map((rule) => [rule.id, rule.version]))
+    } catch (error) {
+      if (kind === "context") sessions.get(sessionID)?.injected.clear()
+      throw error
+    }
+  }
+
+  for (const kind of MODEL_HOOKS) await ctx.session.hook(kind, modelHook(kind))
+
+  // `gate: false` from legacy mode does not apply here.
+  await ctx.tool.hook("execute.before", async (input) => {
+    if (!WRITING_TOOLS.has(input.tool)) return
+    const current = await load()
+    const { files, written } = touched(input.tool, input.input)
+    const hits = await matchRules(current, files, written, await directoryOf(input.sessionID))
+    await settle(current)
+    const state = stateOf(input.sessionID)
+    const missing = new Map()
+    for (const hit of hits) {
+      if (state.injected.get(hit.rule.id) !== hit.rule.version) missing.set(hit.rule.id, hit)
+    }
+    for (const id of state.hits.keys()) {
+      const rule = current.byId.get(id)
+      if (rule?.conditional && current.activeIds.has(id) && !missing.has(id) && state.injected.get(id) !== rule.version) {
+        missing.set(id, { rule, files: EARLIER_FILES })
+      }
+    }
+    for (const hit of hits) remember(state, hit.rule)
+    for (const hit of missing.values()) remember(state, hit.rule)
+    if (!missing.size) return
+    throw new Error(
+      [
+        "Dieser Schritt wurde nicht ausgeführt, weil für die Datei eine Vorgabe gilt, die noch nicht im Kontext stand.",
+        "Lies die Vorgabe und wiederhole den Schritt so, dass er ihr entspricht.",
+        "",
+        ...[...missing.values()].map((hit) => fullBlock(hit.rule, hit.files)),
+      ].join("\n"),
+    )
+  })
+
+  await ctx.tool.hook("execute.after", async (input) => {
+    if (input.status !== "completed" || !FILE_TOOLS.has(input.tool)) return
+    const current = await load()
+    const { files, written } = touched(input.tool, input.input)
+    const text = input.tool === "read" ? resultText(input.result) : written
+    const hits = await matchRules(current, files, text, await directoryOf(input.sessionID))
+    await settle(current)
+    if (!hits.length) return
+    const state = stateOf(input.sessionID)
+    const blocks = hits.map((hit) =>
+      state.injected.get(hit.rule.id) === hit.rule.version
+        ? referenceBlock(hit.rule, hit.files)
+        : fullBlock(hit.rule, hit.files),
+    )
+    for (const hit of hits) remember(state, hit.rule)
+    input.result = withAppended(input.result, blocks.join("\n\n"))
+  })
+
+  const handlers = createRouterRulesRpc({
+    getSnapshot: async () => {
+      const current = await load(true)
+      return { rules: current.rules, disabled: current.disabled, scope: current.scope }
+    },
+    setChoice: async (scope, name, disabled) => {
+      const checked = await identify()
+      if (checked.scope !== scope || typeof storage?.set !== "function") throw unavailable()
+      await storage.set(choiceKey(scope, name), disabled)
+    },
+  })
+  let registration
+  try {
+    registration = await ctx.rpc?.register?.(RulesRpc, { list: handlers.list, setDisabled: handlers.setDisabled })
+  } catch {
+    // Without RPC the GUI shows an error; the hooks stay active.
+  }
+
+  if (enabled) ignore(identify)
+  return () => {
+    stopped = true
+    disposeEntry(entry)
+    entry = undefined
+    sessions.clear()
+    if (ownMatcher) ignore(() => ownMatcher.dispose?.())
+    ignore(() => registration?.dispose?.())
+  }
+}
+
+/**
+ * Create the plugin with replaceable boundaries for tests. Router mode is used when the `router` option is set
+ * and not false; otherwise the local folders of the legacy mode apply.
+ *
+ * @param {Object} [deps={}] - Optional dependencies: `credentials`, `fetch`, `setTimeout`, `clearTimeout`, `warn`,
+ *   `matchRouterRules` or `createMatcher`, `createRouterSource`, and `router` with cache options.
+ * @returns {Object} OpenCode server plugin definition.
+ * @author Marvin Fenßel
+ * @created 05.12.2026
+ * @changelog 05.12.2026 - Add router mode next to the legacy local rules.
+ */
+export function createPlugin(deps = {}) {
+  return {
+    id: "cubeone-vorgaben",
+    async setup(ctx) {
+      const curated = curatedModels(ctx.options?.models)
+      if (Object.keys(curated).length) await ctx.model.transform((draft) => disableUncurated(draft, curated))
+      const router = ctx.options?.router
+      if (router !== undefined && router !== false) return setupRouter(ctx, deps)
+      return setupLegacy(ctx)
+    },
+  }
+}
+
+export default createPlugin()

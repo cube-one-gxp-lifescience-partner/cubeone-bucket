@@ -1,8 +1,6 @@
 "use strict"
 
-// Plain CommonJS on purpose, like cubeone-mcp's pill: the app provides solid-js and @opencode/plugin/gui, and a
-// pill needs no JSX. The app evaluates this bundle twice. In a window `node:fs` is an inert stand-in, so only `main`,
-// in the desktop's main process, reads and writes the rule files, and the window asks it over the `Vorgaben` Ipc.
+// The GUI bundle cannot import sibling files. Keep this contract in sync with the server RPC.
 const fs = require("node:fs")
 const os = require("node:os")
 const path = require("node:path")
@@ -11,6 +9,71 @@ const { createSignal } = require("solid-js")
 const gui = require("@opencode/plugin/gui")
 const { ComposerPill, Plugin } = gui
 
+const nameSchema = { type: "string" }
+const snapshotSchema = {
+  type: "object",
+  properties: {
+    rules: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { name: nameSchema, title: { type: "string" }, optional: { type: "boolean" } },
+        required: ["name", "title", "optional"],
+        additionalProperties: false,
+      },
+    },
+    disabled: { type: "array", items: nameSchema },
+  },
+  required: ["rules", "disabled"],
+  additionalProperties: false,
+}
+const RulesRpc = {
+  id: "cubeone-vorgaben.rules",
+  methods: {
+    list: {
+      input: { type: "object", properties: {}, required: [], additionalProperties: false },
+      output: snapshotSchema,
+    },
+    setDisabled: {
+      input: {
+        type: "object",
+        properties: { name: nameSchema, disabled: { type: "boolean" } },
+        required: ["name", "disabled"],
+        additionalProperties: false,
+      },
+      output: {
+        ...snapshotSchema,
+        properties: { ...snapshotSchema.properties, profileFailures: { type: "integer", minimum: 0 } },
+      },
+    },
+  },
+  events: {},
+}
+const REFRESH_MS = 30_000
+const validName = (name) => typeof name === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)
+  && !/[^a-z0-9_-]/.test(name)
+const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+
+// Only retain the metadata needed by the pill, never rule bodies or credentials.
+function parseSnapshot(value) {
+  if (!record(value) || Object.keys(value).some((key) => !["rules", "disabled", "profileFailures"].includes(key))
+    || !Array.isArray(value.rules) || !Array.isArray(value.disabled) || value.rules.length > 256
+    || (value.profileFailures !== undefined && (!Number.isSafeInteger(value.profileFailures) || value.profileFailures < 0))) return undefined
+  const names = new Set()
+  const rules = []
+  for (const rule of value.rules) {
+    if (!record(rule) || Object.keys(rule).length !== 3 || !validName(rule.name) || names.has(rule.name)
+      || typeof rule.title !== "string" || !rule.title.trim() || /[\x00-\x1f\x7f]/.test(rule.title)
+      || typeof rule.optional !== "boolean") return undefined
+    names.add(rule.name)
+    rules.push({ name: rule.name, title: rule.title, optional: rule.optional })
+  }
+  if (value.disabled.some((name) => !validName(name))) return undefined
+  const disabled = new Set(value.disabled)
+  rules.sort((left, right) => left.title.localeCompare(right.title))
+  return { rules, disabled: new Set(rules.filter((rule) => rule.optional && disabled.has(rule.name)).map((rule) => rule.name)) }
+}
+
 // Defaults match managed/opencode.jsonc; the plugin's options there win.
 const DEFAULTS = {
   rulesMandatory: "C:/ProgramData/opencode/rules",
@@ -18,7 +81,6 @@ const DEFAULTS = {
   dirs: ["C:/ProgramData/opencode/vorgaben", "~/.config/opencode/vorgaben"],
   disabledFile: "~/.config/opencode/vorgaben-deaktiviert.json",
 }
-const REFRESH_MS = 30_000
 
 const VORGABEN_SPEC = {
   id: "cubeone-vorgaben",
@@ -108,50 +170,17 @@ function writeDisabled(file, disabled) {
   fs.writeFileSync(target, JSON.stringify({ disabled: [...disabled].sort() }, null, 2))
 }
 
-function isRemoteSession(session) {
-  const id = session?.server?.id
-  return typeof id === "string" && id !== "" && id !== "sidecar"
+// GUI options describe the sidecar only; a remote server's rule mode is not established by them.
+function isLocalSession(session) {
+  return !session || session.server?.id === "sidecar"
 }
 
-// Keep this contract in sync with disabled-sync.cjs, as in cubeone-mcp's callback relay.
-const DisabledSync = {
-  id: "cubeone-vorgaben.disabled",
-  methods: {
-    replace: {
-      input: { type: "array", items: { type: "string" } },
-      output: {
-        type: "object",
-        properties: { committed: { const: true }, profileFailures: { type: "integer", minimum: 0 } },
-        required: ["committed", "profileFailures"],
-        additionalProperties: false,
-      },
-    },
-  },
-  events: {},
-}
-
-/**
- * Send a selection through the active session's existing server connection.
- * @param {object} session - Session with its server client and location.
- * @param {Iterable<string>} ids - Disabled rule IDs.
- * @returns {Promise<object>} Server commit and profile propagation outcome.
- * @author Marvin Fenßel
- * @created 09.11.2026
- * @changelog 09.11.2026 - Use platform-independent plugin RPC.
- */
-async function writeRemoteDisabled(session, ids) {
-  const client = session?.server?.client
-  if (!client?.rpc || !session.directory) throw new Error("remote-sync")
-  const disabled = [...ids].map((id) => String(id).toLowerCase()).sort()
-  if (disabled.some((id) => !/^[a-z0-9-]{1,80}$/.test(id) || /[^a-z0-9-]/.test(id))) throw new Error("Invalid rule IDs")
-  const saved = await client.rpc(DisabledSync).replace(disabled, {
-    location: { directory: session.directory },
-    signal: AbortSignal.timeout(8_000),
-  })
-  if (saved?.committed !== true || !Number.isInteger(saved.profileFailures) || saved.profileFailures < 0) {
-    throw new Error("remote-sync")
-  }
-  return saved
+function isCurrentSession(ctx, session) {
+  if (!ctx.sessions?.current) return true
+  const current = ctx.sessions.current()
+  return !!session && !!current && session.key === current.key && session.visit === current.visit
+    && session.server?.id === current.server?.id && session.directory === current.directory
+    && session.location?.workspaceID === current.location?.workspaceID
 }
 
 /** What the window shows: every rule, sorted by title, and the ids of the optional rules that are switched off. */
@@ -175,7 +204,7 @@ function toggleRule(options, id) {
   return snapshot(options)
 }
 
-function parseSnapshot(text) {
+function parseLegacySnapshot(text) {
   try {
     const data = JSON.parse(text)
     return { rules: Array.isArray(data?.rules) ? data.rules : [], disabled: new Set(Array.isArray(data?.disabled) ? data.disabled : []) }
@@ -191,10 +220,72 @@ exports.writeDisabled = writeDisabled
 exports.dirsFrom = dirsFrom
 exports.snapshot = snapshot
 exports.toggleRule = toggleRule
-exports.isRemoteSession = isRemoteSession
-exports.writeRemoteDisabled = writeRemoteDisabled
-exports.DisabledSync = DisabledSync
 exports.Vorgaben = Vorgaben
+
+function setupLegacy(ctx) {
+  const [state, setState] = createSignal(undefined)
+  const accept = (text) => {
+    const next = parseLegacySnapshot(text)
+    setState(next ?? { error: true, rules: [], disabled: new Set() })
+  }
+  const fail = () => setState((current) => current ?? { error: true, rules: [], disabled: new Set() })
+  const load = () => ctx.main(Vorgaben).list({ signal: ctx.signal }).then(accept, fail)
+  let disposed = false
+  const toggle = (id, session) => {
+    if (disposed || !isLocalSession(session) || !isCurrentSession(ctx, session)) return
+    ctx.main(Vorgaben).toggle(id, { signal: ctx.signal }).then(accept, fail)
+  }
+
+  void load()
+  const timer = setInterval(() => void load(), REFRESH_MS)
+
+  ctx.add(ComposerPill, {
+    id: "vorgaben",
+    order: -9,
+    show: (input) => {
+      if (!isCurrentSession(ctx, input?.session)) return undefined
+      // Until the target mode can be established reliably, remote legacy sync is unavailable.
+      if (!isLocalSession(input?.session)) return {
+        label: ctx.t("pill"), icon: "shield", title: ctx.t("title"), tone: "warning",
+        rows: [{ id: "remote-unknown", label: ctx.t("remote.unknown"), icon: "circle-xmark", tone: "warning" }],
+      }
+      const current = state()
+      if (!current) return { label: ctx.t("pill"), icon: "shield", title: ctx.t("title"), rows: [{ id: "loading", label: ctx.t("loading"), icon: "shield" }] }
+      const rules = current.rules
+      const disabled = current.disabled
+      const rows = rules.map((rule) => {
+        const isOptional = rule.tier === "optional"
+        const isOff = isOptional && disabled.has(rule.id)
+        return {
+          id: rule.id,
+          label: rule.title,
+          icon: !isOptional ? "lock" : isOff ? "circle-ban-sign" : "circle-check",
+          detail: !isOptional ? ctx.t("tier.mandatory") : ctx.t(isOff ? "tier.optional.off" : "tier.optional.on"),
+          run: isOptional ? () => void toggle(rule.id, input?.session) : undefined,
+        }
+      })
+      if (current.error) rows.push({ id: "failed", label: ctx.t("failed"), icon: "circle-xmark", tone: "danger", run: () => void load() })
+      else if (!rows.length) rows.push({ id: "none", label: ctx.t("none"), icon: "lock" })
+      const offCount = rules.filter((rule) => rule.tier === "optional" && disabled.has(rule.id)).length
+      return {
+        label: offCount ? `${ctx.t("pill")} (${offCount})` : ctx.t("pill"),
+        icon: "shield",
+        tone: offCount ? "warning" : undefined,
+        title: ctx.t("title"),
+        rows,
+      }
+    },
+  })
+
+  return () => { disposed = true; clearInterval(timer) }
+}
+
+// Match the server's configuration switch; an RPC error must never select legacy storage.
+const usesRouter = (options) => options?.router !== undefined && options.router !== false
+
+exports.RulesRpc = RulesRpc
+// Export internal helpers for tests
+exports.parseSnapshot = parseSnapshot
 
 exports.default = Plugin.define({
   i18n: {
@@ -202,130 +293,133 @@ exports.default = Plugin.define({
       pill: "Policies",
       title: "Policies",
       "tier.mandatory": "mandatory",
-      "tier.optional.on": "active",
-      "tier.optional.off": "off",
+      "tier.optional.on": "optional · active",
+      "tier.optional.off": "optional · off",
       "action.disable": "Turn off",
       "action.enable": "Turn on",
+      "sync.partial": "Saved on the server, but some personal profiles could not be synchronized",
+      "remote.unknown": "Remote policy mode is unknown; local policy switches cannot be used",
       none: "No policies configured",
       loading: "Loading policies…",
       failed: "Policies unavailable",
       "sync.failed": "The switch was not saved on the server",
-      "sync.partial": "Saved on the server, but some personal profiles could not be synchronized",
     },
     de: {
       pill: "Richtlinien",
       title: "Richtlinien",
       "tier.mandatory": "Pflicht",
-      "tier.optional.on": "aktiv",
-      "tier.optional.off": "aus",
+      "tier.optional.on": "optional · aktiv",
+      "tier.optional.off": "optional · aus",
       "action.disable": "Ausschalten",
       "action.enable": "Einschalten",
+      "sync.partial": "Auf dem Server gespeichert, aber einige Personenprofile konnten nicht synchronisiert werden",
+      "remote.unknown": "Der Richtlinienmodus des Remote-Servers ist unbekannt; lokale Schalter sind nicht verfügbar",
       none: "Keine Richtlinien eingerichtet",
       loading: "Richtlinien werden geladen …",
       failed: "Richtlinien nicht lesbar",
       "sync.failed": "Der Schalter wurde auf dem Server nicht gespeichert",
-      "sync.partial": "Auf dem Server gespeichert, aber einige Personenprofile konnten nicht synchronisiert werden",
     },
   },
   main(ctx) {
+    if (usesRouter(ctx.options)) return
     ctx.provide(Vorgaben, {
       list: () => JSON.stringify(snapshot(ctx.options)),
       toggle: (id) => JSON.stringify(toggleRule(ctx.options, id)),
     })
   },
   setup(ctx) {
+    if (!usesRouter(ctx.options)) return setupLegacy(ctx)
     const [state, setState] = createSignal(undefined)
-    const accept = (text) => {
-      const next = parseSnapshot(text)
-      setState(next ?? { error: true, rules: [], disabled: new Set() })
+    let active
+    let disposed = false
+    const currentSession = () => ctx.sessions?.current?.()
+    const targetOf = (session) => {
+      if (!session || session.pending || !session.directory || !session.server?.id) return undefined
+      if (session.location && session.location.directory !== session.directory) return undefined
+      const server = ctx.servers?.get?.(session.server.id) ?? session.server
+      if (server.connected === false || server.compatible === false || !server.client?.rpc) return undefined
+      return {
+        key: session.key, visit: session.visit, id: session.server.id, client: server.client,
+        directory: session.directory, workspaceID: session.location?.workspaceID,
+      }
     }
-    const fail = () => setState((current) => current ?? { error: true, rules: [], disabled: new Set() })
-    const load = () => ctx.main(Vorgaben).list({ signal: ctx.signal }).then(accept, fail)
-    const seen = new Set()
-    const tails = new Map()
-    const enqueue = (session, ids) => {
-      const key = String(session.server.id)
-      const prev = tails.get(key) ?? Promise.resolve()
-      const next = prev.catch(() => {}).then(() => writeRemoteDisabled(session, ids)).then((result) => {
-        if (result.profileFailures > 0) {
-          try {
-            ctx.toast?.show?.({ variant: "warning", title: ctx.t("pill"), description: ctx.t("sync.partial") })
-          } catch {
-            console.warn("Policy profile synchronization warning could not be displayed")
-          }
-        }
-        return result
-      })
-      tails.set(key, next)
-      return next
-    }
-    const publish = (session) => {
-      if (!isRemoteSession(session)) return
-      const key = String(session.server.id)
-      if (seen.has(key)) return
-      const current = state()
-      if (!current || current.error) return
-      seen.add(key)
-      void enqueue(session, current.disabled).catch(() => {
-        seen.delete(key)
-        ctx.toast?.show?.({ variant: "error", title: ctx.t("pill"), description: ctx.t("sync.failed") })
-      })
-    }
-    const toggle = (id, session) => {
-      const remote = isRemoteSession(session)
-      if (remote) seen.add(String(session.server.id))
-      ctx.main(Vorgaben).toggle(id, { signal: ctx.signal }).then(async (text) => {
-        if (!remote) {
-          accept(text)
-          return
-        }
+    const same = (left, right) => !!left && !!right && left.key === right.key && left.visit === right.visit
+      && left.id === right.id && left.client === right.client && left.directory === right.directory
+      && left.workspaceID === right.workspaceID
+    const valid = (target) => !disposed && active === target
+      && (!ctx.sessions?.current || same(targetOf(currentSession()), target))
+    const locationOf = (target) => target.workspaceID === undefined
+      ? { directory: target.directory } : { directory: target.directory, workspaceID: target.workspaceID }
+    const failed = () => ({ error: true, rules: [], disabled: new Set() })
+    const request = (target, operation, isToggle = false) => {
+      const previous = target.tail ?? Promise.resolve()
+      target.tail = previous.catch(() => {}).then(async () => {
+        if (!valid(target)) return
         try {
-          await enqueue(session, parseSnapshot(text)?.disabled ?? [])
-          accept(text)
+          const rpc = target.client.rpc(RulesRpc)
+          const result = await operation(rpc, { location: locationOf(target), signal: ctx.signal })
+          if (!valid(target)) return
+          const next = parseSnapshot(result)
+          if (!next) throw new Error("Invalid snapshot")
+          setState(next)
+          if (isToggle && result.profileFailures > 0) {
+            try {
+              ctx.toast?.show?.({ variant: "warning", title: ctx.t("pill"), description: ctx.t("sync.partial") })
+            } catch {
+              // A notification failure must not undo a committed server selection.
+            }
+          }
         } catch {
-          const back = await ctx.main(Vorgaben).toggle(id, { signal: ctx.signal }).catch(() => undefined)
-          if (back) accept(back)
-          ctx.toast?.show?.({ variant: "error", title: ctx.t("pill"), description: ctx.t("sync.failed") })
+          if (!valid(target)) return
+          setState(failed())
+          if (isToggle) ctx.toast?.show?.({ variant: "error", title: ctx.t("pill"), description: ctx.t("sync.failed") })
         }
-      }, fail)
+      })
     }
-
-    void load()
-    const timer = setInterval(() => void load(), REFRESH_MS)
+    const load = (target) => request(target, (rpc, options) => rpc.list({}, options))
+    const toggle = (target, name) => {
+      if (!valid(target) || !validName(name)) return
+      request(target, (rpc, options) => {
+        const current = state()
+        const rule = current?.rules.find((item) => item.name === name)
+        if (current?.error || !rule?.optional) throw new Error("Invalid rule")
+        return rpc.setDisabled({ name, disabled: !current.disabled.has(name) }, options)
+      }, true)
+    }
+    const timer = setInterval(() => { if (active && valid(active)) load(active) }, REFRESH_MS)
+    timer.unref?.()
 
     ctx.add(ComposerPill, {
       id: "vorgaben",
       order: -9,
       show: (input) => {
-        const current = state()
-        if (!current) return { label: ctx.t("pill"), icon: "shield", title: ctx.t("title"), rows: [{ id: "loading", label: ctx.t("loading"), icon: "shield" }] }
-        publish(input?.session)
-        const rules = current.rules
-        const disabled = current.disabled
-        const rows = rules.map((rule) => {
-          const isOptional = rule.tier === "optional"
-          const isOff = isOptional && disabled.has(rule.id)
+        if (!isCurrentSession(ctx, input?.session)) return undefined
+        const target = targetOf(input?.session)
+        if (!same(target, active) && (target || active)) {
+          active = target
+          setState(target ? undefined : failed())
+          if (target) load(target)
+        }
+        const selected = active
+        const current = target ? state() : failed()
+        const base = { label: ctx.t("pill"), icon: "shield", title: ctx.t("title") }
+        if (!current) return { ...base, rows: [{ id: "loading", label: ctx.t("loading"), icon: "shield" }] }
+        if (current.error) return { ...base, rows: [{ id: "failed", label: ctx.t("failed"), icon: "circle-xmark", tone: "danger", run: selected ? () => load(selected) : undefined }] }
+        const rows = current.rules.map((rule) => {
+          const isOff = rule.optional && current.disabled.has(rule.name)
           return {
-            id: rule.id,
+            id: rule.name,
             label: rule.title,
-            icon: !isOptional ? "lock" : isOff ? "circle-ban-sign" : "circle-check",
-            detail: !isOptional ? ctx.t("tier.mandatory") : ctx.t(isOff ? "tier.optional.off" : "tier.optional.on"),
-            run: isOptional ? () => void toggle(rule.id, input?.session) : undefined,
+            icon: !rule.optional ? "lock" : isOff ? "circle-ban-sign" : "circle-check",
+            detail: !rule.optional ? ctx.t("tier.mandatory") : ctx.t(isOff ? "tier.optional.off" : "tier.optional.on"),
+            run: rule.optional ? () => toggle(selected, rule.name) : undefined,
           }
         })
-        if (current.error) rows.push({ id: "failed", label: ctx.t("failed"), icon: "circle-xmark", tone: "danger", run: () => void load() })
-        else if (!rows.length) rows.push({ id: "none", label: ctx.t("none"), icon: "lock" })
-        const offCount = rules.filter((rule) => rule.tier === "optional" && disabled.has(rule.id)).length
-        return {
-          label: offCount ? `${ctx.t("pill")} (${offCount})` : ctx.t("pill"),
-          icon: "shield",
-          tone: offCount ? "warning" : undefined,
-          title: ctx.t("title"),
-          rows,
-        }
+        if (!rows.length) rows.push({ id: "none", label: ctx.t("none"), icon: "lock" })
+        const offCount = current.disabled.size
+        return { ...base, label: offCount ? `${base.label} (${offCount})` : base.label, tone: offCount ? "warning" : undefined, rows }
       },
     })
-
-    return () => clearInterval(timer)
+    return () => { disposed = true; active = undefined; clearInterval(timer) }
   },
 })

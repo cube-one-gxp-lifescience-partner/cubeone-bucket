@@ -80,10 +80,21 @@ try {
     }
     Copy-Item -LiteralPath $ptySource -Destination (Join-Path $staging 'plugins\cubeone-pty') -Recurse
     Remove-UnusedModuleFile -ModuleRoot (Join-Path $staging 'plugins\cubeone-pty\node_modules')
-    foreach ($name in @('cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-dcp-view', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
+    foreach ($name in @('cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
         $target = Join-Path $staging "plugins\$name"
         New-Item -ItemType Directory -Path $target -Force | Out-Null
         Get-ChildItem -LiteralPath (Join-Path $root "plugins\$name") -File | Copy-Item -Destination $target
+    }
+
+    # Validate: every plugin path referenced in managed/opencode.jsonc must exist in the staging area.
+    $configText = Get-Content -LiteralPath (Join-Path $root 'managed\opencode.jsonc') -Raw
+    $pluginRefs = [System.Text.RegularExpressions.Regex]::Matches($configText, '"package"\s*:\s*"[^"]*?/plugins/([^/"]+)"') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    foreach ($ref in $pluginRefs) {
+        $refPath = Join-Path $staging "plugins\$ref"
+        if (-not (Test-Path -LiteralPath $refPath)) {
+            throw "Build validation failed: managed/opencode.jsonc references plugins/$ref but it was not staged. Add it to the build list."
+        }
     }
 
     Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $out

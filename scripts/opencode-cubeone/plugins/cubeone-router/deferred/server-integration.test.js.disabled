@@ -1,0 +1,444 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPlugin } from '../server.js';
+
+const model = { providerID: 'cubeone-router', id: 'cubeone/auto-eu' };
+const base = 'https://router.cubeone.de';
+const sessionID = 'ses_synthetic';
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const request = () => new Request(`${base}/v1/chat/completions`, {
+  method: 'POST', body: JSON.stringify({ model: model.id, messages: [], stream: true }),
+});
+const completed = [
+  'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+  'data: [DONE]\n\n',
+].join('');
+const response = (data = completed) => new Response(data, {
+  headers: { 'content-type': 'text/event-stream' },
+});
+
+async function setup(fetch, { getSession, subject } = {}) {
+  const hooks = {};
+  const events = [];
+  const provider = { settings: { baseURL: `${base}/v1`, other: 'kept' } };
+  let handlers;
+  const ctx = {
+    location: { directory: '/fixture' },
+    provider: { transform: async (transform) => transform({ update: (id, update) => {
+      assert.equal(id, 'cubeone-router');
+      update(provider);
+    } }) },
+    session: {
+      hook: async (name, callback) => { hooks[name] = callback; },
+      get: getSession ?? (async ({ sessionID: id }) => ({ id, location: { directory: '/fixture' } })),
+    },
+    rpc: { register: async (contract, implementation) => {
+      handlers = implementation;
+      return { events: { emit: async (name, data) => events.push({ name, data }) } };
+    } },
+  };
+  const plugin = createPlugin({ fetch, token: () => 'fake-key',
+    subject: subject ?? (async () => 'synthetic_principal_123456789') });
+  const cleanup = await plugin.setup(ctx);
+  return { hooks, events, handlers, cleanup, provider };
+}
+
+test('session IDs are validated before session and router boundaries', async () => {
+  let sessionCalls = 0;
+  let subjectCalls = 0;
+  let fetchCalls = 0;
+  const env = await setup(async () => {
+    fetchCalls += 1;
+    return new Response('{"pin":null}');
+  }, {
+    getSession: async ({ sessionID: id }) => {
+      sessionCalls += 1;
+      return { id, location: { directory: '/fixture' } };
+    },
+    subject: async () => { subjectCalls += 1; return 'synthetic_principal_123456789'; },
+  });
+  const invalid = [undefined, null, 123, { toString: () => 'ses_a' }, '', 'ses_',
+    'ses_' + 'a'.repeat(122), 'ses_/x', 'ses_a\n', 'ses_a\r', 'other_a', 'ses_ä'];
+  for (const id of invalid) {
+    await assert.rejects(env.handlers.getPin({ sessionID: id }), /Session unavailable/);
+    for (const kind of ['primary', 'title']) {
+      const event = { sessionID: id, model, kind, request: request(), response: response() };
+      const originalResponse = event.response;
+      await assert.rejects(env.hooks['http.request'](event), /Session unavailable/);
+      await assert.rejects(env.hooks['http.response'](event), /Session unavailable/);
+      assert.equal(event.response, originalResponse);
+    }
+  }
+  assert.equal(sessionCalls, 0);
+  assert.equal(subjectCalls, 0);
+  assert.equal(fetchCalls, 0);
+  assert.deepEqual(env.events, []);
+  for (const id of ['ses_a', `ses_${'a'.repeat(121)}`, 'ses_A-9_']) {
+    assert.deepEqual((await env.handlers.getPin({ sessionID: id })).pin, null);
+    const event = { sessionID: id, model, kind: 'title', request: request() };
+    await env.hooks['http.request'](event);
+    assert.match(event.request.headers.get('x-cubeone-conversation'), /^title_/);
+  }
+  assert.equal(sessionCalls, 3);
+  assert.equal(fetchCalls, 3);
+  env.cleanup();
+});
+
+test('plugin reload invalidation fences revisions from the previous instance',
+  { todo: 'Requires a cross-instance RPC ordering contract' }, async () => {
+    const fetch = async () => new Response('{"pin":{"model":"vendor/old","tag":"old"}}');
+    const old = await setup(fetch);
+    await old.handlers.getPin({ sessionID });
+    const previous = await old.handlers.getPin({ sessionID });
+    old.cleanup();
+    const current = await setup(fetch);
+    await current.hooks['http.request']({ sessionID, model, kind: 'primary', request: request() });
+    assert.ok(current.events.at(-1).data.revision > previous.revision);
+    current.cleanup();
+  });
+
+test('plugin reload does not expose a prior pin while an older request is unresolved',
+  { todo: 'Requires a verified cross-instance request lifecycle' }, async () => {
+    const fetch = async () => new Response('{"pin":{"model":"vendor/old","tag":"old"}}');
+    const old = await setup(fetch);
+    await old.hooks['http.request']({ sessionID, model, kind: 'primary', request: request() });
+    old.cleanup();
+    const current = await setup(fetch);
+    const snapshot = await current.handlers.getPin({ sessionID });
+    assert.equal(snapshot.pin, null);
+    current.cleanup();
+  });
+
+test('provider limits are scoped, auxiliary kinds use correct IDs and generate publishes a real pin', async () => {
+  const calls = [];
+  const env = await setup(async (url, options) => {
+    calls.push({ url, options });
+    return new Response(JSON.stringify({ pin: { model: 'vendor/model', tag: 'tag-1' } }));
+  });
+  assert.deepEqual(env.provider.settings, {
+    baseURL: `${base}/v1`, other: 'kept', timeout: false, headerTimeout: 130000,
+    chunkTimeout: false, transport: 'http', encoding: 'none',
+  });
+  for (const kind of ['title', 'compaction', 'generate']) {
+    const event = { sessionID, model, kind, request: request(), response: response() };
+    await env.hooks['http.request'](event);
+    assert.equal(event.request.headers.get('x-cubeone-conversation'),
+      kind === 'title' ? `title_${sessionID}` : sessionID);
+    await env.hooks['http.response'](event);
+    assert.equal(await event.response.text(), completed);
+    await tick();
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, `${base}/v1/conversations/${sessionID}/pin`);
+  assert.equal(calls[0].options.headers['x-cubeone-subject'], 'synthetic_principal_123456789');
+  assert.deepEqual(env.events.map((event) => event.data.revision), [1, 2, 3, 4]);
+  assert.deepEqual(env.events[3].data.pin, { model: 'vendor/model', tag: 'tag-1' });
+  env.cleanup();
+});
+
+test('snapshot and event are serialized per session and have monotone revisions', async () => {
+  let release;
+  const first = new Promise((resolve) => { release = resolve; });
+  let count = 0;
+  const env = await setup(async () => {
+    count += 1;
+    if (count === 1) await first;
+    return new Response(JSON.stringify({ pin: count === 1 ? null : { model: 'm', tag: 'v2' } }));
+  });
+  const snapshot = env.handlers.getPin({ sessionID });
+  await tick();
+  const event = { sessionID, model, kind: 'primary', request: request(), response: response() };
+  await env.hooks['http.request'](event);
+  await env.hooks['http.response'](event);
+  await event.response.text();
+  await tick();
+  assert.equal(count, 1);
+  release();
+  assert.deepEqual(await snapshot, { pin: null, revision: 1 });
+  await tick();
+  assert.equal(count, 2);
+  assert.deepEqual(env.events, [
+    { name: 'pinUpdated', data: { sessionID, revision: 1, pin: null } },
+    { name: 'pinUpdated', data: { sessionID, revision: 2, pin: { model: 'm', tag: 'v2' } } },
+  ]);
+  env.cleanup();
+});
+
+test('an empty V2 response URL is guarded; no pin event follows truncated stream', async () => {
+  let calls = 0;
+  const env = await setup(async () => { calls += 1; return new Response('{"pin":null}'); });
+  const event = { sessionID, model, kind: 'generate', request: request(), response: response(
+    'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+  ) };
+  assert.equal(event.response.url, '');
+  await env.hooks['http.request'](event);
+  await env.hooks['http.response'](event);
+  await assert.rejects(event.response.text(), { message: 'Router stream incomplete' });
+  await tick();
+  assert.equal(calls, 0);
+  assert.ok(env.events.every((item) => item.data.pin === null));
+  env.cleanup();
+});
+
+test('SSE error or missing finish invalidates the pin without a pin lookup', async () => {
+  for (const data of [
+    'data: [DONE]\n\n',
+    'data: {"error":{"message":"synthetic-secret"}}\n\ndata: [DONE]\n\n',
+  ]) {
+    let calls = 0;
+    const env = await setup(async () => {
+      calls += 1;
+      return new Response('{"pin":{"model":"vendor/model","tag":"confirmed"}}');
+    });
+    await env.handlers.getPin({ sessionID });
+    const event = { sessionID, model, kind: 'primary', request: request(), response: response(data) };
+    await env.hooks['http.request'](event);
+    await env.hooks['http.response'](event);
+    await assert.rejects(event.response.text(), { message: 'Router stream incomplete' });
+    await tick();
+    assert.equal(calls, 1);
+    assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+    assert.ok(env.events.every((item) => item.data.pin === null));
+    env.cleanup();
+  }
+});
+
+test('cleanup suppresses in-flight publication', async () => {
+  let release;
+  const first = new Promise((resolve) => { release = resolve; });
+  const env = await setup(async () => { await first; return new Response('{"pin":null}'); });
+  const event = { sessionID, model, kind: 'primary', request: request(), response: response() };
+  await env.hooks['http.request'](event);
+  await env.hooks['http.response'](event);
+  await event.response.text();
+  await tick();
+  env.cleanup();
+  release();
+  await tick();
+  assert.deepEqual(env.events, [{ name: 'pinUpdated', data: { sessionID, pin: null, revision: 1 } }]);
+});
+
+test('a new failed request invalidates an earlier confirmed pin and snapshots stay unknown', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    return new Response('{"pin":{"model":"vendor/old","tag":"old"}}');
+  });
+  assert.deepEqual(await env.handlers.getPin({ sessionID }), {
+    pin: { model: 'vendor/old', tag: 'old' }, revision: 1,
+  });
+  const event = { sessionID, model, kind: 'primary', request: request() };
+  await env.hooks['http.request'](event);
+  assert.deepEqual(env.events.at(-1).data, { sessionID, pin: null, revision: 2 });
+  event.response = new Response('synthetic-key', { status: 503 });
+  await env.hooks['http.response'](event);
+  const snapshot = await env.handlers.getPin({ sessionID });
+  assert.equal(snapshot.pin, null);
+  assert.ok(snapshot.revision >= 2);
+  assert.equal(calls, 1);
+  env.cleanup();
+});
+
+test('failed pin refresh after a completed request stays unknown', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    if (calls === 1) return new Response('{"pin":{"model":"vendor/old","tag":"old"}}');
+    return new Response('synthetic-secret', { status: 403 });
+  });
+  await env.handlers.getPin({ sessionID });
+  const event = { sessionID, model, kind: 'generate', request: request() };
+  await env.hooks['http.request'](event);
+  event.response = response();
+  await env.hooks['http.response'](event);
+  await event.response.text();
+  await tick();
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  assert.equal(env.events.at(-1).data.pin, null);
+  assert.equal(calls, 2);
+  env.cleanup();
+});
+
+test('delayed snapshot cannot restore a pin invalidated by a newer request', async () => {
+  let release;
+  const wait = new Promise((resolve) => { release = resolve; });
+  const env = await setup(async () => {
+    await wait;
+    return new Response('{"pin":{"model":"vendor/old","tag":"old"}}');
+  });
+  const snapshot = env.handlers.getPin({ sessionID });
+  await tick();
+  const event = { sessionID, model, kind: 'primary', request: request() };
+  await env.hooks['http.request'](event);
+  const invalidated = env.events.at(-1).data;
+  assert.equal(invalidated.pin, null);
+  release();
+  assert.deepEqual(await snapshot, { pin: null, revision: invalidated.revision });
+  env.cleanup();
+});
+
+test('an earlier overlapping failure prevents a later completion from confirming a pin', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    return new Response('{"pin":{"model":"vendor/uncertain","tag":"uncertain"}}');
+  });
+  const first = { sessionID, model, kind: 'primary', request: request() };
+  const second = { sessionID, model, kind: 'generate', request: request() };
+  await env.hooks['http.request'](first);
+  await env.hooks['http.request'](second);
+  first.response = new Response('synthetic-secret', { status: 503 });
+  await env.hooks['http.response'](first);
+  second.response = response();
+  await env.hooks['http.response'](second);
+  await second.response.text();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  assert.ok(env.events.every((event) => event.data.pin === null));
+
+  const recovery = { sessionID, model, kind: 'primary', request: request(), response: response() };
+  await env.hooks['http.request'](recovery);
+  await env.hooks['http.response'](recovery);
+  await recovery.response.text();
+  await tick();
+  assert.equal(calls, 1);
+  assert.deepEqual(env.events.at(-1).data.pin, { model: 'vendor/uncertain', tag: 'uncertain' });
+  assert.deepEqual(env.events.map((item) => item.data.revision), [1, 2, 3, 4, 5]);
+  env.cleanup();
+});
+
+test('a missing response leaves overlapping requests unconfirmed without affecting another session', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    return new Response('{"pin":{"model":"vendor/model","tag":"confirmed"}}');
+  });
+  const missing = { sessionID, model, kind: 'primary', request: request() };
+  const completed = { sessionID, model, kind: 'generate', request: request(), response: response() };
+  await env.hooks['http.request'](missing);
+  await env.hooks['http.request'](completed);
+  await env.hooks['http.response'](completed);
+  await completed.response.text();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  const other = { sessionID: 'ses_other', model, kind: 'primary',
+    request: request(), response: response() };
+  await env.hooks['http.request'](other);
+  await env.hooks['http.response'](other);
+  await other.response.text();
+  await tick();
+  assert.equal(calls, 1);
+  assert.deepEqual(env.events.at(-1).data.pin, { model: 'vendor/model', tag: 'confirmed' });
+  assert.ok(env.events.filter((item) => item.data.sessionID === sessionID)
+    .every((item) => item.data.pin === null));
+  env.cleanup();
+});
+
+test('a truncated overlapping stream prevents confirmation after another succeeds', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    return new Response('{"pin":{"model":"vendor/model","tag":"confirmed"}}');
+  });
+  const first = { sessionID, model, kind: 'primary', request: request() };
+  const second = { sessionID, model, kind: 'generate', request: request() };
+  await env.hooks['http.request'](first);
+  await env.hooks['http.request'](second);
+  first.response = response('data: {"choices":[]}\n\n');
+  await env.hooks['http.response'](first);
+  await assert.rejects(first.response.text(), { message: 'Router stream incomplete' });
+  await tick();
+  second.response = response();
+  await env.hooks['http.response'](second);
+  await second.response.text();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  assert.ok(env.events.every((item) => item.data.pin === null));
+  env.cleanup();
+});
+
+test('successful overlapping requests confirm only after all streams finish', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    return new Response('{"pin":{"model":"vendor/model","tag":"confirmed"}}');
+  });
+  const first = { sessionID, model, kind: 'primary', request: request(), response: response() };
+  const second = { sessionID, model, kind: 'generate', request: request(), response: response() };
+  await env.hooks['http.request'](first);
+  await env.hooks['http.request'](second);
+  await env.hooks['http.response'](first);
+  await first.response.text();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  await env.hooks['http.response'](second);
+  await second.response.text();
+  await tick();
+  assert.equal(calls, 1);
+  assert.deepEqual(env.events.at(-1).data, {
+    sessionID, pin: { model: 'vendor/model', tag: 'confirmed' }, revision: 3,
+  });
+  env.cleanup();
+});
+
+test('an uncorrelated response invalidates an overlapping group', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    return new Response('{"pin":{"model":"vendor/model","tag":"confirmed"}}');
+  });
+  const first = { sessionID, model, kind: 'primary', request: request() };
+  const second = { sessionID, model, kind: 'generate', request: request() };
+  await env.hooks['http.request'](first);
+  await env.hooks['http.request'](second);
+  const uncorrelated = { ...first, request: new Request(first.request), response: response() };
+  await env.hooks['http.response'](uncorrelated);
+  await uncorrelated.response.text();
+  first.response = response();
+  await env.hooks['http.response'](first);
+  await first.response.text();
+  second.response = response();
+  await env.hooks['http.response'](second);
+  await second.response.text();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  assert.ok(env.events.every((item) => item.data.pin === null));
+  const later = { sessionID, model, kind: 'primary', request: request(), response: response() };
+  await env.hooks['http.request'](later);
+  await env.hooks['http.response'](later);
+  await later.response.text();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  env.cleanup();
+});
+
+test('overlapping completions never confirm a pin while another request is outstanding', async () => {
+  let calls = 0;
+  const env = await setup(async () => {
+    calls += 1;
+    return new Response('{"pin":{"model":"vendor/new","tag":"new"}}');
+  });
+  const first = { sessionID, model, kind: 'primary', request: request() };
+  const second = { sessionID, model, kind: 'generate', request: request() };
+  await env.hooks['http.request'](first);
+  await env.hooks['http.request'](second);
+  first.response = response();
+  await env.hooks['http.response'](first);
+  await first.response.text();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  second.response = new Response('synthetic-secret', { status: 503 });
+  await env.hooks['http.response'](second);
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal((await env.handlers.getPin({ sessionID })).pin, null);
+  assert.ok(env.events.every((event) => event.data.pin === null));
+  env.cleanup();
+});

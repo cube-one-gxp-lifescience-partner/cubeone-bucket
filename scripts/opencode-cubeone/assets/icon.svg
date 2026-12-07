@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!--
+    Phosphor Icons terminal-window, weight bold. Copyright (c) 2023 Phosphor Icons.
+    MIT License: see phosphor-icons-LICENSE.txt beside this file.
+    Geometry is unmodified from @phosphor-icons/core 2.1.1.
+    The fill is the cube one gradient, top-left to bottom-right.
+  -->
+  <defs>
+    <linearGradient id="cubeone" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F7941D"/>
+      <stop offset="0.5" stop-color="#F47A27"/>
+      <stop offset="1" stop-color="#F05037"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#cubeone)" d="M72.5,150.63,100.79,128,72.5,105.37a12,12,0,1,1,15-18.74l40,32a12,12,0,0,1,0,18.74l-40,32a12,12,0,0,1-15-18.74ZM144,172h32a12,12,0,0,0,0-24H144a12,12,0,0,0,0,24ZM236,56V200a20,20,0,0,1-20,20H40a20,20,0,0,1-20-20V56A20,20,0,0,1,40,36H216A20,20,0,0,1,236,56Zm-24,4H44V196H212Z"/>
+</svg>

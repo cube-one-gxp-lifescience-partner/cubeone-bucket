@@ -6,7 +6,8 @@
     "servers": {
       "cube-note": {
         "type": "remote",
-        "url": "https://note.cubeone.de/mcp"
+        "url": "https://note.cubeone.de/mcp",
+        "enabled": true
       },
       "earlybird": {
         "type": "remote",

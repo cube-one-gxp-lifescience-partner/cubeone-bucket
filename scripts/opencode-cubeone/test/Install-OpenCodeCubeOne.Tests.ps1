@@ -795,7 +795,6 @@ function New-SyntheticPackage {
         'plugins\cubeone-mcp\server.js', 'plugins\cubeone-mcp\gui-experimental.cjs',
         'plugins\cubeone-ssh-hosts\gui-experimental.cjs', 'plugins\cubeone-ssh-hosts\package.json',
         'plugins\cubeone-cursor-skills\server.js', 'plugins\cubeone-redmine\server.js',
-        'plugins\cubeone-dcp-view\server.js', 'plugins\cubeone-dcp-view\display.js',
         'plugins\cubeone-sale\server.js', 'plugins\cubeone-sale\sale.js',
         'plugins\cubeone-auto-pin\server.js', 'plugins\cubeone-auto-pin\pin.js',
         'plugins\cubeone-router\package.json', 'plugins\cubeone-router\server.js', 'plugins\cubeone-router\router.js',

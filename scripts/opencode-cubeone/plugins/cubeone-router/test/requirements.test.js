@@ -109,17 +109,21 @@ test('the router key comes from the environment first and then from the user key
     await mkdir(join(root, 'opencode'));
     const environment = { XDG_CONFIG_HOME: root };
     const home = () => join(root, 'missing');
-    assert.equal(resolveRouterKey({ environment, home }), undefined);
+    const registry = () => undefined;
+    assert.equal(resolveRouterKey({ environment, home, registry }), undefined);
     await writeFile(join(root, 'opencode', 'router.key'), 'file-key\n');
-    assert.equal(resolveRouterKey({ environment, home }), 'file-key');
-    assert.equal(resolveRouterKey({ environment: { ...environment, MODEL_ROUTER_KEY: 'env-key' }, home }), 'env-key');
+    assert.equal(resolveRouterKey({ environment, home, registry }), 'file-key');
+    assert.equal(resolveRouterKey({ environment, home, registry: () => 'reg-key' }), 'reg-key');
+    assert.equal(resolveRouterKey({
+      environment: { ...environment, MODEL_ROUTER_KEY: 'env-key' }, home, registry: () => 'reg-key',
+    }), 'env-key');
     await mkdir(join(root, 'home', '.config', 'opencode'), { recursive: true });
     await writeFile(join(root, 'home', '.config', 'opencode', 'router.key'), 'home-key');
-    assert.equal(resolveRouterKey({ environment, home: () => join(root, 'home') }), 'home-key');
+    assert.equal(resolveRouterKey({ environment, home: () => join(root, 'home'), registry }), 'home-key');
     await writeFile(join(root, 'opencode', 'router.key'), 'x'.repeat(5000));
-    assert.equal(resolveRouterKey({ environment, home }), undefined);
+    assert.equal(resolveRouterKey({ environment, home, registry }), undefined);
     await writeFile(join(root, 'opencode', 'router.key'), ' \n');
-    assert.equal(resolveRouterKey({ environment, home }), undefined);
+    assert.equal(resolveRouterKey({ environment, home, registry }), undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

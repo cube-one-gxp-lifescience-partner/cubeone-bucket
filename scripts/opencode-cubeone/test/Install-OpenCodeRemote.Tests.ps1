@@ -1533,6 +1533,8 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
         It 'full install script installs package and key, then removes the staging directory' -Skip:(-not $haveBash) {
             $payload = Join-Path $sandbox ('payload-' + [guid]::NewGuid().ToString('N'))
             foreach ($dir in @('rules', 'vorgaben', 'cubeone', 'user\vorgaben')) { New-Item -ItemType Directory -Path (Join-Path $payload $dir) -Force | Out-Null }
+            New-Item -ItemType Directory -Path (Join-Path $homeDir 'etc-opencode\skills') -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $homeDir 'etc-opencode\skills\old.md'), 'old skill', $utf8)
             [System.IO.File]::WriteAllText((Join-Path $payload 'rules\a.md'), 'rule', $utf8)
             [System.IO.File]::WriteAllText((Join-Path $payload 'vorgaben\v.md'), 'v', $utf8)
             [System.IO.File]::WriteAllText((Join-Path $payload 'cubeone\x.txt'), 'x', $utf8)
@@ -1603,5 +1605,137 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             [System.IO.File]::ReadAllText((Join-Path $homeDir '.config\opencode\openrouter.key')) | Should -Be 'previous-key'
             Test-Path -LiteralPath $stage.Windows | Should -Be $false
         }
+    }
+}
+
+
+Describe 'Install-OpenCodeRemote desktop helpers' {
+    BeforeAll {
+        $helperScriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Install-OpenCodeRemote.ps1'
+        $helperUtf8 = New-Object System.Text.UTF8Encoding $false
+        $helperTokens = $null
+        $helperErrors = $null
+        $helperAst = [System.Management.Automation.Language.Parser]::ParseFile($helperScriptPath, [ref]$helperTokens, [ref]$helperErrors)
+        $helperFunctions = $helperAst.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -in @('Resolve-PathArgument', 'Get-SshHosts', 'Register-DesktopSshHosts')
+        }, $true)
+        $helperSandbox = Join-Path ([System.IO.Path]::GetTempPath()) ('remote-helper-test-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $helperSandbox -Force | Out-Null
+        $helperLoader = Join-Path $helperSandbox 'helpers.ps1'
+        [System.IO.File]::WriteAllText($helperLoader, (($helperFunctions | ForEach-Object { $_.Extent.Text }) -join "`n`n"), $helperUtf8)
+        . $helperLoader
+    }
+
+    AfterAll {
+        Remove-Item -LiteralPath $helperSandbox -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'serializes one SSH host as a JSON array for the desktop updater' {
+        $profilePath = Join-Path $helperSandbox 'profile-one-host'
+        $desktopPath = Join-Path $profilePath 'AppData\Roaming\ai.opencode.desktop'
+        $sshPath = Join-Path $profilePath '.ssh'
+        New-Item -ItemType Directory -Path $desktopPath -Force | Out-Null
+        New-Item -ItemType Directory -Path $sshPath -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $sshPath 'config'), "Host coding-vm-1`r`n")
+        $script:CapturedNamesJson = $null
+        function node {
+            param($updaterFile, $settingsPath, $namesFile)
+            $script:CapturedNamesJson = [System.IO.File]::ReadAllText($namesFile)
+            '1'
+        }
+
+        Register-DesktopSshHosts -ProfilePath $profilePath
+
+        $script:CapturedNamesJson | Should Be '["coding-vm-1"]'
+        Remove-Item function:node -ErrorAction SilentlyContinue
+    }
+
+    It 'uses the fallback path when the input path is empty' {
+        $fallback = Join-Path $helperSandbox 'fallback-profile'
+        $resolved = Resolve-PathArgument -Path '' -Fallback $fallback -Label 'ProfilePath'
+        $resolved | Should Be ([System.IO.Path]::GetFullPath($fallback).TrimEnd('\'))
+    }
+}
+
+
+Describe 'New-LinuxPayload baseURL needle' {
+    BeforeAll {
+        $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Install-OpenCodeRemote.ps1'
+        $nlpUtf8 = New-Object System.Text.UTF8Encoding $false
+        $nlpTokens = $null
+        $nlpErrors = $null
+        $nlpAst = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$nlpTokens, [ref]$nlpErrors)
+        $nlpFunctions = $nlpAst.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -in @('New-LinuxPayload', 'Copy-PluginPayload')
+        }, $true)
+        $nlpSandbox = Join-Path ([System.IO.Path]::GetTempPath()) ('nlp-test-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $nlpSandbox -Force | Out-Null
+        $nlpLoader = Join-Path $nlpSandbox 'nlp-extracted.ps1'
+        # Stub Copy-PluginPayload so New-LinuxPayload can run without real plugin directories.
+        $stub = 'function Copy-PluginPayload { param([string]$Name,[string]$From,[string]$To) }'
+        $fnCode = ($nlpFunctions | Where-Object { $_.Name -eq 'New-LinuxPayload' }).Extent.Text
+        [System.IO.File]::WriteAllText($nlpLoader, ($stub + "`n`n" + $fnCode), $nlpUtf8)
+        . $nlpLoader
+
+        function Invoke-NewLinuxPayload {
+            param(
+                [string]$ManagedContent,
+                [switch]$WithSkills
+            )
+            $src = Join-Path $nlpSandbox ('src-' + [guid]::NewGuid().ToString('N'))
+            $dst = Join-Path $nlpSandbox ('dst-' + [guid]::NewGuid().ToString('N'))
+            foreach ($dir in @('rules', 'vorgaben', 'cubeone')) {
+                New-Item -ItemType Directory -Path (Join-Path $src $dir) -Force | Out-Null
+                New-Item -ItemType Directory -Path (Join-Path $dst $dir) -Force | Out-Null
+            }
+            if ($WithSkills) {
+                New-Item -ItemType Directory -Path (Join-Path $src 'skills') -Force | Out-Null
+                New-Item -ItemType Directory -Path (Join-Path $dst 'skills') -Force | Out-Null
+            }
+            [System.IO.File]::WriteAllText((Join-Path $src 'opencode.jsonc'), $ManagedContent, $nlpUtf8)
+            New-LinuxPayload -Source $src -Destination $dst
+            $result = [System.IO.File]::ReadAllText((Join-Path $dst 'opencode.jsonc'))
+            Remove-Item -LiteralPath $src -Recurse -Force
+            Remove-Item -LiteralPath $dst -Recurse -Force
+            return $result
+        }
+    }
+
+    AfterAll {
+        Remove-Item -LiteralPath $nlpSandbox -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'accepts global OpenRouter baseURL and injects apiKey' {
+        $content = '{"providers":{"openrouter":{"baseURL": "https://openrouter.ai/api/v1"}}}'
+        $result = Invoke-NewLinuxPayload -ManagedContent $content
+        $result | Should Match ([regex]::Escape('"apiKey": "{file:~/.config/opencode/openrouter.key}"'))
+        $result | Should Match ([regex]::Escape('"baseURL": "https://openrouter.ai/api/v1"'))
+    }
+
+    It 'does not require a skills directory' {
+        $content = '{"providers":{"openrouter":{"baseURL": "https://openrouter.ai/api/v1"}}}'
+        { Invoke-NewLinuxPayload -ManagedContent $content } | Should Not Throw
+    }
+
+    It 'accepts EU OpenRouter baseURL and injects apiKey' {
+        $content = '{"providers":{"openrouter":{"baseURL": "https://eu.openrouter.ai/api/v1"}}}'
+        $result = Invoke-NewLinuxPayload -ManagedContent $content
+        $result | Should Match ([regex]::Escape('"apiKey": "{file:~/.config/opencode/openrouter.key}"'))
+        $result | Should Match ([regex]::Escape('"baseURL": "https://eu.openrouter.ai/api/v1"'))
+    }
+
+    It 'throws when neither OpenRouter baseURL is present' {
+        $content = '{"providers":{"other":{"baseURL": "https://example.com/v1"}}}'
+        { Invoke-NewLinuxPayload -ManagedContent $content } | Should Throw 'OpenRouter baseURL'
+    }
+
+    It 'does not duplicate apiKey when already present' {
+        $content = '{"providers":{"openrouter":{"baseURL": "https://openrouter.ai/api/v1", "apiKey": "existing"}}}'
+        $result = Invoke-NewLinuxPayload -ManagedContent $content
+        ($result | Select-String -Pattern '"apiKey"' -AllMatches).Matches.Count | Should Be 1
     }
 }

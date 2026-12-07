@@ -77,7 +77,6 @@ $SearchEndpoint = 'azure/eu'
 $WebSearchProvider = 'cubeone-zdr'
 # Pinned: OpenCode installs plugin packages from npm at startup.
 $PlannotatorPackage = '@plannotator/opencode@0.28.43'
-$ContextPruningPackage = '@tarquinen/opencode-dcp@3.2.0'
 $MemoryPackage = 'opencode-mem@2.39.0'
 
 $AgentRoot = Join-Path $PSScriptRoot 'agents'
@@ -89,6 +88,7 @@ $ReadOnly = @(
 )
 $Agents = [ordered]@{
     ask          = [ordered]@{
+        model       = 'cubeone/researcher'
         mode        = 'primary'
         description = 'Answers questions and explains code without changing files or running commands.'
         permissions = @(
@@ -106,7 +106,7 @@ $Agents = [ordered]@{
         )
     }
     orchestrator = [ordered]@{
-        model       = $RouterModelKey
+        model       = 'cubeone/architect'
         mode        = 'primary'
         description = 'Plans large software projects from requirements and coordinates subagents on other models. Edits nothing before the plan is approved.'
         permissions = @(
@@ -160,6 +160,23 @@ $Agents = [ordered]@{
         model       = 'cubeone/reviewer'
         mode        = 'subagent'
         description = 'Independent review of a finished work package against the plan; runs tests and the build. Read-only.'
+        permissions = $ReadOnly
+    }
+    # The default editing agent. It keeps the editing session going after the plan is approved, follows the
+    # plan and delegates packages to the subagents.
+    build        = [ordered]@{
+        model       = $RouterModelKey
+        mode        = 'primary'
+        description = 'Implements the approved plan, edits files and delegates work packages to subagents.'
+        permissions = @(
+            [ordered]@{ action = '*'; resource = '*'; effect = 'allow' }
+        )
+    }
+    # Referenced by @plannotator as a planning agent next to the orchestrator.
+    plan         = [ordered]@{
+        model       = 'cubeone/architect'
+        mode        = 'primary'
+        description = 'Plans and sequences work without editing files.'
         permissions = $ReadOnly
     }
 }
@@ -499,7 +516,6 @@ $config = [ordered]@{
         # "plugin.use deny" cannot switch off a managed plugin. The resource is the package as configured.
         [ordered]@{ action = 'plugin.use'; resource = 'C:/ProgramData/opencode/cubeone/plugins/*'; effect = 'allow' }
         [ordered]@{ action = 'plugin.use'; resource = $PlannotatorPackage; effect = 'allow' }
-        [ordered]@{ action = 'plugin.use'; resource = $ContextPruningPackage; effect = 'allow' }
         [ordered]@{ action = 'plugin.use'; resource = $MemoryPackage; effect = 'allow' }
     )
     # GitLab's own MCP server (branded "cube git"): OAuth with dynamic client registration, pipelines, jobs and logs.
@@ -568,6 +584,7 @@ $config = [ordered]@{
             options = [ordered]@{
                 dirs           = @('C:/ProgramData/opencode/vorgaben', '~/.config/opencode/vorgaben')
                 gate           = $true
+                router         = [ordered]@{ baseURL = 'https://router.cubeone.de' }
                 rulesMandatory = 'C:/ProgramData/opencode/rules'
                 rulesOptional  = '~/.config/opencode/rules/optional'
                 disabledFile   = '~/.config/opencode/vorgaben-deaktiviert.json'
@@ -598,7 +615,6 @@ $config = [ordered]@{
                 clientId = 'TIq0UQ2DABBw02Chl2_oe-Z743kLlb4zrKLrB65G0GA'
             }
         }
-        $ContextPruningPackage
         $MemoryPackage
         # Applies the cube one router request limits and identity.
         [ordered]@{
@@ -608,10 +624,6 @@ $config = [ordered]@{
         # A V2 http.request hook on the SALE provider does that on the outgoing request.
         [ordered]@{
             package = 'C:/ProgramData/opencode/cubeone/plugins/cubeone-sale'
-        }
-        # Runs after DCP. Removes compact ids and the compression reminder from the text the chat shows.
-        [ordered]@{
-            package = 'C:/ProgramData/opencode/cubeone/plugins/cubeone-dcp-view'
         }
     )
 }

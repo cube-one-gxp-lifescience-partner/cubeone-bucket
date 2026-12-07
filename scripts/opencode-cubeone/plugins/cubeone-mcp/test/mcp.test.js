@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import plugin, { CallbackRelay, labelOf, unavailableNote } from "../server.js"
+import plugin, { CallbackRelay, labelOf, McpRpc, unavailableNote } from "../server.js"
 
 const servers = [
   { name: "cube-note", title: "Outline", status: { status: "connected" } },
@@ -33,9 +33,15 @@ test("the context hook adds the note for the session's directory", async () => {
   let asked
   let registered
   await plugin.setup({
-    rpc: { register: async (definition, methods) => (registered = { definition, methods }) },
+    rpc: {
+      register: async (definition, methods) => {
+        if (definition.id === CallbackRelay.id) registered = { definition, methods }
+      },
+    },
     session: { get: async () => ({ location: { directory: "C:/p" } }), hook: async (_name, callback) => (hook = callback) },
-    mcp: { list: async (input) => ((asked = input), { data: servers }) },
+    mcp: {
+      list: async (input) => ((asked = input), { data: servers, integrations: [{ id: "redmine" }] }),
+    },
   })
   assert.deepEqual(registered.definition, CallbackRelay)
   assert.deepEqual(CallbackRelay.events, {})
@@ -43,7 +49,78 @@ test("the context hook adds the note for the session's directory", async () => {
   const input = { sessionID: "s", system: [] }
   await hook(input)
   assert.deepEqual(asked, { location: { directory: "C:/p" } })
-  assert.match(input.system[0].text, /LAB11/)
+  // LAB11 is off by default in a new session, so it is not noted.
+  assert.equal((input.system ?? []).length, 0)
+})
+
+async function setupPlugin(list) {
+  const hooks = {}
+  const handlers = {}
+  await plugin.setup({
+    session: { get: async () => ({ location: { directory: "C:/p" } }), hook: async (_name, callback) => (hooks.context = callback) },
+    tool: { hook: async (name, callback) => (hooks[name] = callback) },
+    mcp: { list: async () => list },
+    rpc: { register: async (_contract, implementation) => Object.assign(handlers, implementation) },
+  })
+  return { hooks, handlers }
+}
+
+const allServers = [
+  { name: "cube-git", status: { status: "connected" } },
+  { name: "cube-note", status: { status: "connected" } },
+  { name: "seo-audit", status: { status: "failed", error: "timeout" } },
+  { name: "lab11", status: { status: "needs_auth" } },
+]
+
+test("only cube-git and cube-note are enabled in a new session, even with the redmine integration", async () => {
+  const { hooks, handlers } = await setupPlugin({ data: allServers, integrations: [{ id: "redmine" }] })
+  assert.deepEqual((await handlers.getEnabled({ sessionID: "s" })).enabled.sort(), ["cube-git", "cube-note"])
+  const input = { sessionID: "s", system: [] }
+  await hooks.context(input)
+  assert.equal((input.system ?? []).length, 0)
+})
+
+test("a server the user switches on is noted and its tools run, only in that session", async () => {
+  const { hooks, handlers } = await setupPlugin({ data: allServers })
+  await handlers.getEnabled({ sessionID: "a" })
+  await handlers.getEnabled({ sessionID: "b" })
+  await handlers.setEnabled({ sessionID: "a", server: "seo-audit", enabled: true })
+  const input = { sessionID: "a", system: [] }
+  await hooks.context(input)
+  assert.match(input.system[0].text, /seo-audit \(nicht erreichbar\)/)
+  assert.doesNotMatch(input.system[0].text, /LAB11|lab11/)
+  await hooks["execute.before"]({ sessionID: "a", tool: "seo-audit_seo_stand", input: {} })
+  await assert.rejects(hooks["execute.before"]({ sessionID: "b", tool: "seo-audit_seo_stand", input: {} }), /^Error: Fehler: .*seo-audit/)
+  await handlers.setEnabled({ sessionID: "a", server: "seo-audit", enabled: false })
+  await assert.rejects(hooks["execute.before"]({ sessionID: "a", tool: "seo-audit_seo_stand", input: {} }), /seo-audit/)
+})
+
+test("tools of default servers and non-MCP tools are never blocked, bad input is rejected", async () => {
+  const { hooks, handlers } = await setupPlugin({ data: allServers })
+  await handlers.getEnabled({ sessionID: "s" })
+  await hooks["execute.before"]({ sessionID: "s", tool: "cube-git_get_group", input: {} })
+  await hooks["execute.before"]({ sessionID: "s", tool: "read", input: {} })
+  await assert.rejects(handlers.setEnabled({ sessionID: "s", server: 1, enabled: true }), /invalid input/)
+  await assert.rejects(handlers.getEnabled({}), /invalid input/)
+})
+
+test("a failed server list is not remembered, so the defaults apply on the next try", async () => {
+  let fail = true
+  const handlers = {}
+  await plugin.setup({
+    session: { get: async () => ({ location: { directory: "C:/p" } }), hook: async () => {} },
+    mcp: { list: async () => { if (fail) throw new Error("down"); return { data: allServers } } },
+    rpc: { register: async (_contract, implementation) => Object.assign(handlers, implementation) },
+  })
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    assert.deepEqual((await handlers.getEnabled({ sessionID: "s" })).enabled, [])
+  } finally {
+    console.warn = warn
+  }
+  fail = false
+  assert.deepEqual((await handlers.getEnabled({ sessionID: "s" })).enabled.sort(), ["cube-git", "cube-note"])
 })
 
 function loadModule() {
@@ -86,7 +163,7 @@ test("the pill lists each server and opens the browser for a login", async () =>
       get: async (input) => (calls.push(["get", input.integrationID]), { data: { methods: [{ id: "m1", type: "oauth" }] } }),
       oauth: { connect: async (input) => (calls.push(["connect", input.methodID]), { data: { url: "https://lab11.cubeone.de/oauth/authorize?x" } }) },
     },
-    experimental: { mcp: { connect: async () => {} } },
+    experimental: { mcp: { connect: async () => {}, setEnabled: async (input) => (calls.push(["setEnabled", input.server, input.enabled]), {}) } },
   }
   const session = { server: { id: "sidecar", client }, directory: "C:/p" }
   const controller = new AbortController()
@@ -99,6 +176,7 @@ test("the pill lists each server and opens the browser for a login", async () =>
     signal: controller.signal,
   })
   const pill = added[0]
+  assert.equal(pill.id, "cubeone-mcp")
   assert.equal(pill.show({ session }).title, "MCP-Server werden geprüft …")
   await new Promise((resolve) => setTimeout(resolve, 20))
   const view = pill.show({ session })
@@ -120,24 +198,12 @@ test("the pill lists each server and opens the browser for a login", async () =>
   cleanup()
 })
 
-test("a connected server can be switched off and on, and the choice is kept", async () => {
+test("the pill tolerates a missing input session and falls back to the current one", async () => {
   const gui = loadGui()
   const added = []
-  const calls = []
-  let listed = [
-    { name: "cube-note", title: "Outline", status: { status: "connected" } },
-    { name: "lab11", status: { status: "connected" } },
-  ]
-  const kept = { value: JSON.stringify(["lab11"]) }
-  const mark = (name, status) => (listed = listed.map((item) => item.name === name ? { ...item, status: { status } } : item))
   const client = {
-    mcp: { list: async () => ({ data: structuredClone(listed) }) },
-    experimental: {
-      mcp: {
-        connect: async (input) => (calls.push(["connect", input.server]), mark(input.server, "connected")),
-        disconnect: async (input) => (calls.push(["disconnect", input.server]), mark(input.server, "disabled")),
-      },
-    },
+    mcp: { list: async () => ({ data: servers }) },
+    integration: { get: async () => ({ data: { connections: [] } }) },
   }
   const session = { server: { id: "sidecar", client }, directory: "C:/p" }
   const controller = new AbortController()
@@ -145,132 +211,86 @@ test("a connected server can be switched off and on, and the choice is kept", as
     t: (key) => gui.i18n.de[key] ?? key,
     add: (_registry, value) => added.push(value),
     toast: { show: () => {} },
+    system: { openExternal: () => {} },
     sessions: { current: () => session },
-    storage: { store: () => ({ get value() { return kept.value }, set: (next) => { kept.value = next } }) },
     signal: controller.signal,
   })
-  try {
-    added[0].show({ session })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    assert.deepEqual(calls, [["disconnect", "lab11"]], "a server that was switched off earlier is switched off again")
-    let view = added[0].show({ session })
-    assert.equal(view.label, "MCP 1/1")
-    assert.equal(view.rows.find((row) => row.label === "lab11").detail, "aus")
-    assert.equal(view.rows.find((row) => row.label === "lab11").title, "Einschalten")
-
-    calls.length = 0
-    view.rows.find((row) => row.label === "lab11").run()
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    assert.deepEqual(calls, [["connect", "lab11"]])
-    assert.deepEqual(JSON.parse(kept.value), [])
-    view = added[0].show({ session })
-    assert.equal(view.label, "MCP 2/2")
-
-    calls.length = 0
-    const row = view.rows.find((item) => item.label === "cube note")
-    assert.match(row.title, /Ausschalten/)
-    row.run()
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    assert.deepEqual(calls, [["disconnect", "cube-note"]])
-    assert.deepEqual(JSON.parse(kept.value), ["cube-note"])
-    assert.equal(added[0].show({ session }).label, "MCP 1/1")
-  } finally {
-    controller.abort()
-    cleanup()
-  }
+  const pill = added[0]
+  assert.equal(pill.show(undefined).title, "MCP-Server werden geprüft …")
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(pill.show(undefined).label, "MCP 1/4")
+  controller.abort()
+  cleanup()
 })
 
-test("a server that was switched off raises no sign-in toast and is sent to the server plugin", async () => {
+test("the GUI contract equals the server contract", () => {
+  assert.deepEqual(loadModule().McpRpc, McpRpc)
+})
+
+test("the pill shows servers off in this chat and switches them through the plugin rpc", async () => {
   const gui = loadGui()
   const added = []
   const toasts = []
-  const sent = []
-  const client = {
-    mcp: { list: async () => ({ data: [{ name: "lab11", status: { status: "needs_auth" } }] }) },
-    experimental: { mcp: { disconnect: async () => {} } },
-    rpc: () => ({ off: async (input) => sent.push(input.names) }),
+  const calls = []
+  let enabled = ["cube-note"]
+  let failSwitch = false
+  const rpc = (contract) => {
+    assert.equal(contract.id, "cubeone-mcp.mcp")
+    return {
+      getEnabled: async (input, options) => (calls.push(["get", input.sessionID, options.location.directory]), { enabled }),
+      setEnabled: async (input) => {
+        calls.push(["set", input.sessionID, input.server, input.enabled])
+        if (failSwitch) throw new Error("rpc down")
+        enabled = input.enabled ? [...enabled, input.server] : enabled.filter((name) => name !== input.server)
+        return { enabled }
+      },
+    }
   }
-  const session = { server: { id: "sidecar", client }, directory: "C:/p" }
+  const client = {
+    mcp: { list: async () => ({ data: servers }) },
+    integration: { get: async () => ({ data: { connections: [] } }) },
+    rpc,
+  }
+  const session = { id: "ses_1", server: { id: "sidecar", client }, directory: "C:/p" }
   const controller = new AbortController()
-  const kept = { value: JSON.stringify(["lab11"]) }
   const cleanup = gui.setup({
     t: (key) => gui.i18n.de[key] ?? key,
     add: (_registry, value) => added.push(value),
-    toast: { show: (toast) => toasts.push(toast) },
+    toast: { show: (options) => toasts.push(options) },
+    system: { openExternal: () => {} },
     sessions: { current: () => session },
-    storage: { store: () => ({ get value() { return kept.value }, set: (next) => { kept.value = next } }) },
     signal: controller.signal,
   })
-  try {
-    added[0].show({ session })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    assert.deepEqual(toasts, [])
-    assert.deepEqual(sent[0], ["lab11"])
-  } finally {
-    controller.abort()
-    cleanup()
-  }
-})
+  const pill = added[0]
+  pill.show({ session })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  let view = pill.show({ session })
+  assert.deepEqual(calls[0], ["get", "ses_1", "C:/p"])
+  assert.equal(view.label, "MCP 1/2")
+  const lab = view.rows.find((row) => row.label === "LAB11")
+  assert.equal(lab.detail, "in diesem Chat aus")
+  assert.equal(toasts.length, 0)
 
-test("the context hook leaves out servers the user switched off", async () => {
-  let hook
-  let methods
-  await plugin.setup({
-    rpc: { register: async (_definition, registeredMethods) => (methods = registeredMethods) },
-    session: { get: async () => ({ location: { directory: "C:/p" } }), hook: async (_name, callback) => (hook = callback) },
-    mcp: { list: async () => ({ data: servers }) },
-  })
-  assert.equal(await methods.off({ names: ["lab11", "seo-audit", 3] }), 2)
-  const input = { sessionID: "s", system: [] }
-  await hook(input)
-  assert.deepEqual(input.system, [])
-  assert.equal(await methods.off({ names: ["seo-audit"] }), 1)
-  await hook(input)
-  assert.match(input.system[0].text, /LAB11/)
-  assert.doesNotMatch(input.system[0].text, /seo-audit/)
-})
+  lab.run()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(calls.at(-1), ["set", "ses_1", "lab11", true])
+  view = pill.show({ session })
+  assert.equal(view.rows.find((row) => row.label === "LAB11").detail, "Anmeldung nötig")
+  assert.equal(view.label, "MCP 1/3")
 
-for (const scenario of [
-  { name: "cube project signed in", project: true, expected: "MCP 8/8", tone: "success" },
-  { name: "cube project signed out", project: false, expected: "MCP 7/8", tone: "warning" },
-  { name: "cube project unavailable", project: undefined, expected: "MCP 7/7", tone: "success" },
-  { name: "no MCP servers, cube project signed in", project: true, empty: true, expected: "MCP 1/1", tone: "success" },
-]) {
-  test(`the pill count includes ${scenario.name} and excludes disabled servers`, async () => {
-    const gui = loadGui()
-    const added = []
-    const listed = scenario.empty ? [] : [
-      ...Array.from({ length: 7 }, (_, index) => ({ name: `server-${index}`, status: { status: "connected" } })),
-      { name: "disabled", status: { status: "disabled" } },
-    ]
-    const client = {
-      mcp: { list: async () => ({ data: listed }) },
-      integration: { get: async () => ({ data: scenario.project === undefined ? undefined : {
-        id: "redmine", connections: scenario.project ? [{ id: "c1" }] : [],
-      } }) },
-    }
-    const session = { server: { id: "sidecar", client }, directory: "C:/p" }
-    const controller = new AbortController()
-    const cleanup = gui.setup({
-      t: (key) => gui.i18n.de[key] ?? key,
-      add: (_registry, value) => added.push(value),
-      toast: { show: () => {} },
-      sessions: { current: () => session },
-      signal: controller.signal,
-    })
-    try {
-      added[0].show({ session })
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      const view = added[0].show({ session })
-      assert.equal(view.label, scenario.expected)
-      assert.equal(view.tone, scenario.tone)
-      assert.equal(view.rows.filter((row) => row.label === "cube project").length, scenario.project === undefined ? 0 : 1)
-    } finally {
-      controller.abort()
-      cleanup()
-    }
-  })
-}
+  view.rows.find((row) => row.label === "cube note").run()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(calls.at(-1), ["set", "ses_1", "cube-note", false])
+  assert.equal(pill.show({ session }).rows.find((row) => row.label === "cube note").detail, "in diesem Chat aus")
+
+  failSwitch = true
+  pill.show({ session }).rows.find((row) => row.label === "cube note").run()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(toasts.at(-1).variant, "error")
+  assert.equal(toasts.at(-1).description, "rpc down")
+  controller.abort()
+  cleanup()
+})
 
 test("the cube project row signs in with the plugin's browser method", async () => {
   const gui = loadGui()
@@ -311,6 +331,30 @@ test("the cube project row signs in with the plugin's browser method", async () 
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(calls, [["redmine", "browser"]])
   assert.deepEqual(opened, ["https://project.cubeone.de/oauth/authorize?x"])
+  controller.abort()
+  cleanup()
+})
+
+test("the pill uses the current session when the app renders without a session input", async () => {
+  const gui = loadGui()
+  const added = []
+  const session = {
+    server: { id: "sidecar", client: { mcp: { list: async () => ({ data: servers }) }, integration: { get: async () => ({ data: { connections: [] } }) } } },
+    directory: "C:/p",
+  }
+  const controller = new AbortController()
+  const cleanup = gui.setup({
+    t: (key) => gui.i18n.de[key] ?? key,
+    add: (_registry, value) => added.push(value),
+    toast: { show: () => {} },
+    system: { openExternal: () => {} },
+    sessions: { current: () => session },
+    signal: controller.signal,
+  })
+  const pill = added[0]
+  assert.equal(pill.show({}).title, "MCP-Server werden geprüft …")
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(pill.show({}).label, "MCP 1/4")
   controller.abort()
   cleanup()
 })
@@ -512,3 +556,45 @@ test("no GUI bundle requires a sibling file, because the app shares only its own
     assert.doesNotMatch(source, /require\(\s*["'`]\.{0,2}\//, name)
   }
 })
+
+for (const scenario of [
+  { name: "cube project signed in", project: true, expected: "MCP 8/8", tone: "success" },
+  { name: "cube project signed out", project: false, expected: "MCP 7/8", tone: "warning" },
+  { name: "cube project unavailable", project: undefined, expected: "MCP 7/7", tone: "success" },
+  { name: "no MCP servers, cube project signed in", project: true, empty: true, expected: "MCP 1/1", tone: "success" },
+]) {
+  test(`the pill count includes ${scenario.name} and excludes disabled servers`, async () => {
+    const gui = loadGui()
+    const added = []
+    const listed = scenario.empty ? [] : [
+      ...Array.from({ length: 7 }, (_, index) => ({ name: `server-${index}`, status: { status: "connected" } })),
+      { name: "disabled", status: { status: "disabled" } },
+    ]
+    const client = {
+      mcp: { list: async () => ({ data: listed }) },
+      integration: { get: async () => ({ data: scenario.project === undefined ? undefined : {
+        id: "redmine", connections: scenario.project ? [{ id: "c1" }] : [],
+      } }) },
+    }
+    const session = { server: { id: "sidecar", client }, directory: "C:/p" }
+    const controller = new AbortController()
+    const cleanup = gui.setup({
+      t: (key) => gui.i18n.de[key] ?? key,
+      add: (_registry, value) => added.push(value),
+      toast: { show: () => {} },
+      sessions: { current: () => session },
+      signal: controller.signal,
+    })
+    try {
+      added[0].show({ session })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const view = added[0].show({ session })
+      assert.equal(view.label, scenario.expected)
+      assert.equal(view.tone, scenario.tone)
+      assert.equal(view.rows.filter((row) => row.label === "cube project").length, scenario.project === undefined ? 0 : 1)
+    } finally {
+      controller.abort()
+      cleanup()
+    }
+  })
+}

@@ -1,0 +1,323 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { RouterRpc } from '../rpc.js';
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+
+function stream(signal) {
+  const queue = [];
+  let waiter;
+  let done = false;
+  const close = () => {
+    done = true;
+    if (waiter) { waiter({ done: true }); waiter = undefined; }
+  };
+  signal.addEventListener('abort', close, { once: true });
+  return {
+    push(value) {
+      if (waiter) { waiter({ value, done: false }); waiter = undefined; } else queue.push(value);
+    },
+    close,
+    [Symbol.asyncIterator]() { return this; },
+    next() {
+      if (queue.length) return Promise.resolve({ value: queue.shift(), done: false });
+      if (done) return Promise.resolve({ done: true });
+      return new Promise((resolve) => { waiter = resolve; });
+    },
+  };
+}
+
+function fixture() {
+  let shown;
+  let keyed;
+  let cleanup;
+  let pill;
+  let contract;
+  const calls = [];
+  const pairs = [];
+  const createClient = (serverID) => ({
+    rpc(value) {
+      contract = value;
+      const pair = { serverID };
+      pairs.push(pair);
+      return {
+        events: { subscribe(name, { signal }) {
+          assert.equal(name, 'pinUpdated');
+          pair.updates = stream(signal);
+          return pair.updates;
+        } },
+        getPin(input, options) {
+          const result = deferred();
+          calls.push({ serverID, input, options, ...result });
+          return result.promise;
+        },
+      };
+    },
+    event: { subscribe(options) {
+      assert.deepEqual(Array.from(options.types), []);
+      const events = stream(options.signal);
+      pairs.at(-1).markers = events;
+      return events;
+    } },
+  });
+  const server = { id: 'sidecar', connected: true, compatible: true, client: createClient('sidecar') };
+  const remote = { id: 'remote', connected: true, compatible: true, client: createClient('remote') };
+  const servers = new Map([[server.id, server], [remote.id, remote]]);
+  const session = (id, directory = '/one', host = server) => ({
+    id, key: `${host.id}\n${id}`, server: host, directory, location: { directory },
+    visit: {}, pending: false,
+  });
+  let current = session('ses_a');
+  const ctx = {
+    client: server.client, sessions: { current: () => current }, servers: { get: (id) => servers.get(id) },
+    t: (key) => ({ pinned: 'Router-Pin', title: 'Vom Router bestätigtes Modell' })[key],
+    add: (token, contribution) => { pill = contribution; },
+  };
+  const gui = {
+    Plugin: { define: (definition) => definition }, ComposerPill: {},
+    createKeyed: (source, run, options) => { keyed = { source, run, options }; },
+  };
+  const solid = {
+    createSignal: () => [() => shown, (value) => { shown = value; }],
+    onCleanup: (callback) => { cleanup = callback; },
+  };
+  const module = { exports: {} };
+  runInNewContext(readFileSync(new URL('../gui-experimental.cjs', import.meta.url), 'utf8'), {
+    module, exports: module.exports, AbortController,
+    require: (name) => name === 'solid-js' ? solid : gui,
+  });
+  module.exports.default.setup(ctx);
+  const refresh = () => {
+    cleanup?.();
+    cleanup = undefined;
+    const value = keyed.source();
+    if (value) keyed.run(value); else keyed.options.otherwise();
+  };
+  const show = (target = current) => pill.show({ session: target });
+  return { server, remote, createClient, session, ctx, calls, pairs, show, refresh,
+    get contract() { return contract; }, set current(value) { current = value; },
+    get current() { return current; }, cleanup: () => cleanup?.() };
+}
+
+const pin = (model, revision = 1) => ({ pin: { model, tag: 'private-tag' }, revision });
+const event = (sessionID, value, directory = '/one') => ({
+  location: { directory }, data: { sessionID, ...value },
+});
+const connect = async (env) => {
+  env.pairs.at(-1).markers.push({ type: 'server.connected' });
+  await tick();
+};
+
+test('only confirmed snapshots appear, with the exact shared RPC contract and location', async () => {
+  const env = fixture();
+  env.refresh();
+  assert.deepEqual(JSON.parse(JSON.stringify(env.contract)), RouterRpc);
+  const idSchema = { type: 'string', minLength: 5, maxLength: 125 };
+  assert.deepEqual(RouterRpc.methods.getPin.input.properties.sessionID, idSchema);
+  assert.deepEqual(RouterRpc.events.pinUpdated.schema.properties.sessionID, idSchema);
+  assert.equal(env.show(), undefined);
+  assert.equal(env.calls.length, 0);
+  await connect(env);
+  assert.deepEqual(JSON.parse(JSON.stringify(env.calls[0].input)), { sessionID: 'ses_a' });
+  assert.equal(env.calls[0].options.location.directory, '/one');
+  env.calls[0].resolve(pin('vendor/model'));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/model');
+  assert.doesNotMatch(JSON.stringify(env.show()), /private-tag/);
+  env.cleanup();
+  assert.equal(env.show(), undefined);
+});
+
+test('filters other locations and sessions, and older snapshots cannot override updates', async () => {
+  const env = fixture();
+  env.refresh();
+  await connect(env);
+  const updates = env.pairs[0].updates;
+  updates.push(event('ses_b', pin('vendor/other', 9)));
+  updates.push(event('ses_a', pin('vendor/other', 9), '/other'));
+  await tick();
+  assert.equal(env.show(), undefined);
+  updates.push(event('ses_a', pin('vendor/new', 2)));
+  await tick();
+  env.calls[0].resolve(pin('vendor/old', 1));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/new');
+  updates.push(event('ses_a', { pin: null, revision: 3 }));
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.cleanup();
+});
+
+test('session switch, reconnection and late promises clear old state', async () => {
+  const env = fixture();
+  env.refresh();
+  await connect(env);
+  const old = env.calls[0];
+  const first = env.current;
+  env.current = env.session('ses_b');
+  assert.equal(env.show(first), undefined);
+  env.refresh();
+  old.resolve(pin('vendor/old', 10));
+  await connect(env);
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.calls[1].resolve(pin('vendor/new', 1));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/new');
+  env.server.connected = false;
+  assert.equal(env.show(), undefined);
+  env.refresh();
+  env.server.connected = true;
+  env.refresh();
+  await connect(env);
+  assert.equal(env.show(), undefined);
+  env.calls[2].resolve(pin('vendor/reset', 1));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/reset');
+  env.pairs[2].updates.close();
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.cleanup();
+});
+
+test('repeated markers invalidate pending reads; malformed data and failures stay hidden', async () => {
+  const env = fixture();
+  env.refresh();
+  await connect(env);
+  await connect(env);
+  env.calls[0].resolve(pin('vendor/old', 20));
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.calls[1].resolve(pin('vendor/current'));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/current');
+  env.pairs[0].updates.push(event('ses_a', pin('not-a-model', 2)));
+  await tick();
+  assert.equal(env.show(), undefined);
+  await connect(env);
+  env.calls[2].reject(new Error('synthetic failure'));
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.cleanup();
+});
+
+test('invalid newer event fences an in-flight older snapshot', async () => {
+  const env = fixture();
+  env.refresh();
+  await connect(env);
+  env.pairs[0].updates.push(event('ses_a', pin('not-a-model', 2)));
+  await tick();
+  env.calls[0].resolve(pin('vendor/old', 1));
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.cleanup();
+});
+
+test('plugin reload invalidates a pin even when its revision sequence restarts',
+  { todo: 'Requires a cross-instance RPC ordering contract' }, async () => {
+    const env = fixture();
+    env.refresh();
+    await connect(env);
+    env.calls[0].resolve(pin('vendor/old', 5));
+    await tick();
+    assert.equal(env.show().label, 'Router-Pin: vendor/old');
+    env.pairs[0].updates.push(event('ses_a', { pin: null, revision: 1 }));
+    await tick();
+    const shown = env.show();
+    env.cleanup();
+    assert.equal(shown, undefined);
+  });
+
+test('remote RPC uses its own client and revision sequence, isolated from the sidecar', async () => {
+  const env = fixture();
+  env.refresh();
+  await connect(env);
+  const localCall = env.calls[0];
+  const localSession = env.current;
+  env.current = env.session('ses_a', '/one', env.remote);
+  env.refresh();
+  await connect(env);
+  assert.equal(env.calls[1].serverID, 'remote');
+  assert.equal(env.calls[1].options.location.directory, '/one');
+  localCall.resolve(pin('vendor/local', 99));
+  env.pairs[0].updates.push(event('ses_a', pin('vendor/local', 100)));
+  env.calls[1].resolve(pin('vendor/remote', 1));
+  await tick();
+  assert.equal(env.show(localSession), undefined);
+  assert.equal(env.show().label, 'Router-Pin: vendor/remote');
+  env.pairs[1].updates.push(event('ses_a', pin('vendor/remote-new', 2)));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/remote-new');
+  env.cleanup();
+});
+
+test('remote invalidation wins against an older pending snapshot and permits a later confirmation', async () => {
+  const env = fixture();
+  env.current = env.session('ses_a', '/one', env.remote);
+  env.refresh();
+  await connect(env);
+  env.pairs[0].updates.push(event('ses_a', pin('vendor/confirmed', 1)));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/confirmed');
+  env.pairs[0].updates.push(event('ses_a', { pin: null, revision: 3 }));
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.calls[0].resolve(pin('vendor/old', 2));
+  env.pairs[0].updates.push(event('ses_a', pin('vendor/old-event', 2)));
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.pairs[0].updates.push(event('ses_a', pin('vendor/confirmed-again', 4)));
+  await tick();
+  env.pairs[0].updates.push(event('ses_a', { pin: null, revision: 3 }));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/confirmed-again');
+  env.cleanup();
+});
+
+test('remote client replacement, disconnect and missing RPC hide stale data', async () => {
+  const env = fixture();
+  env.current = env.session('ses_a', '/one', env.remote);
+  env.refresh();
+  await connect(env);
+  env.calls[0].resolve(pin('vendor/old', 5));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/old');
+  env.remote.client = env.createClient('remote-new');
+  assert.equal(env.show(), undefined);
+  env.refresh();
+  await connect(env);
+  env.calls[1].reject(new Error('RPC unavailable'));
+  await tick();
+  assert.equal(env.show(), undefined);
+  env.remote.connected = false;
+  env.refresh();
+  assert.equal(env.show(), undefined);
+  env.remote.connected = true;
+  env.refresh();
+  await connect(env);
+  env.calls[2].resolve(pin('vendor/new', 1));
+  await tick();
+  assert.equal(env.show().label, 'Router-Pin: vendor/new');
+  env.cleanup();
+});
+
+test('pending, unknown and workspace-scoped locations remain hidden', () => {
+  const env = fixture();
+  env.current = { ...env.session('ses_a'), pending: true };
+  env.refresh();
+  env.current = { ...env.session('ses_a'), location: undefined };
+  env.refresh();
+  env.current = { ...env.session('ses_a'), location: { directory: '/one', workspaceID: 'w' } };
+  env.refresh();
+  env.current = env.session('ses_a', '/one', { id: 'unknown' });
+  env.refresh();
+  assert.equal(env.pairs.length, 0);
+});

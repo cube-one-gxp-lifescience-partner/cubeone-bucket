@@ -362,14 +362,24 @@ function Copy-PluginPayload {
 
 function New-LinuxPayload {
     param([string]$Source, [string]$Destination)
-    $managed = Join-Path $Source 'managed\opencode.jsonc'
+    $managed = Join-Path $Source 'opencode.jsonc'
     $text = [System.IO.File]::ReadAllText($managed)
+    # Normalize to LF so multi-line needle matches work regardless of the editor that saved the source file.
+    $text = $text.Replace("`r`n", "`n")
     $text = $text.Replace('C:/ProgramData/opencode', '__CUBEONE_ROOT__')
     # Linux has no HKLM. The remote server reads a file that only this user can read.
-    $needle = '"baseURL": "https://openrouter.ai/api/v1"'
-    if (-not $text.Contains($needle)) { throw "Managed config has no OpenRouter baseURL to attach the key file to." }
+    # Accept both the global OpenRouter base URL and the EU-specific one.
+    $needleGlobal = '"baseURL": "https://openrouter.ai/api/v1"'
+    $needleEu = '"baseURL": "https://eu.openrouter.ai/api/v1"'
+    $needle = if ($text.Contains($needleGlobal)) { $needleGlobal } elseif ($text.Contains($needleEu)) { $needleEu } else { $null }
+    if ($null -eq $needle) { throw "Managed config has no OpenRouter baseURL to attach the key file to." }
     if (-not $text.Contains('"apiKey"')) {
         $text = $text.Replace($needle, $needle + ', "apiKey": "{file:~/.config/opencode/openrouter.key}"')
+    }
+    # cubeone-router uses an env var on Windows; on Linux it reads a key file instead.
+    $routerEnvNeedle = '"env": [' + "`n" + '        "MODEL_ROUTER_KEY"' + "`n" + '      ]'
+    if ($text.Contains($routerEnvNeedle)) {
+        $text = $text.Replace($routerEnvNeedle, '"apiKey": "{file:~/.config/opencode/router.key}"')
     }
     $utf8 = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllText((Join-Path $Destination 'opencode.jsonc'), $text, $utf8)
@@ -378,7 +388,7 @@ function New-LinuxPayload {
     Copy-Item -LiteralPath (Join-Path $Source 'managed\skills') -Destination (Join-Path $Destination 'skills') -Recurse
     $plugins = Join-Path $Destination 'cubeone\plugins'
     New-Item -ItemType Directory -Path $plugins -Force | Out-Null
-    foreach ($name in @('cubeone-stt', 'cubeone-pty', 'cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-dcp-view', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
+    foreach ($name in @('cubeone-stt', 'cubeone-pty', 'cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
         Copy-PluginPayload -Name $name -From (Join-Path $Source "plugins\$name") -To (Join-Path $plugins $name)
     }
     $userTo = Join-Path $Destination 'user'
@@ -389,6 +399,7 @@ function New-LinuxPayload {
     }
     $optionalRules = Join-Path $Source 'user\rules\optional'
     if (Test-Path -LiteralPath $optionalRules) {
+        New-Item -ItemType Directory -Path (Join-Path $userTo 'rules\optional') -Force | Out-Null
         Copy-Item -LiteralPath $optionalRules -Destination (Join-Path $userTo 'rules\optional') -Recurse
     }
 }
@@ -546,10 +557,10 @@ function Invoke-RemoteScript {
     if ($Target.Kind -eq 'wsl') {
         $user = ''
         if ($AsRoot) { $user = '-u root ' }
-        $arguments = "-d $($Target.Name) $user-- bash -s$tail"
+        $arguments = "-d $($Target.Name) $user-- bash --noprofile --norc -s$tail"
         return Send-File -Exe 'wsl.exe' -Arguments $arguments -InputPath $InputPath
     }
-    $arguments = "$($Target.SshArguments) bash -s$tail"
+    $arguments = "$($Target.SshArguments) bash --noprofile --norc -s$tail"
     return Send-File -Exe 'ssh.exe' -Arguments $arguments -InputPath $InputPath -UserProfile $Target.UserProfile
 }
 
@@ -756,6 +767,9 @@ copy_tree() {
 }
 copy_tree "$STAGE/rules" "$ROOT/rules"
 copy_tree "$STAGE/vorgaben" "$ROOT/vorgaben"
+if [ -d "$STAGE/skills" ]; then
+    copy_tree "$STAGE/skills" "$ROOT/skills"
+fi
 # The copy adds and overwrites. A rule removed from the package has to go too, or it stays in force.
 prune_md() {
     [ -d "$2" ] || return 0
@@ -769,6 +783,9 @@ prune_md() {
 }
 prune_md "$STAGE/rules" "$ROOT/rules"
 prune_md "$STAGE/vorgaben" "$ROOT/vorgaben"
+if [ -d "$STAGE/skills" ]; then
+    prune_md "$STAGE/skills" "$ROOT/skills"
+fi
 copy_tree "$STAGE/cubeone" "$ROOT/cubeone"
 if [ -n "$SUDO" ]; then
     sed "s#__CUBEONE_ROOT__#${ROOT}#g" "$STAGE/opencode.jsonc" | sudo -n tee "$ROOT/opencode.jsonc" >/dev/null
@@ -937,6 +954,7 @@ $installSh = $commonSh + "`n" + $installBodySh
 $cliInstallSh = @'
 #!/bin/bash
 set -eu
+export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"
 if command -v opencode >/dev/null 2>&1; then
     echo "opencode already present: $(command -v opencode)"
     exit 0
@@ -1303,7 +1321,7 @@ try {
             $cli = Send-File -Exe 'ssh.exe' -Arguments "$sshArgs bash -s" -InputPath $cliInstallFile -UserProfile $ProfilePath
             Invoke-Checked $cli "opencode CLI on SSH $sshHost"
             Write-Host "SSH ${sshHost}: $($cli.Out.Trim())" -ForegroundColor Green
-            $person = Send-File -Exe 'ssh.exe' -Arguments "$sshArgs bash -s" -InputPath $personFile -UserProfile $ProfilePath
+            $person = Send-File -Exe 'ssh.exe' -Arguments "$sshArgs bash --noprofile --norc -s" -InputPath $personFile -UserProfile $ProfilePath
             Invoke-Checked $person "per-person OpenCode data directory on SSH $sshHost"
             Write-Host "SSH ${sshHost}: $($person.Out.Trim())" -ForegroundColor Green
             # Send-RemoteStageFile quotes the remote command so cmd.exe (Send-File's local redirection shell)

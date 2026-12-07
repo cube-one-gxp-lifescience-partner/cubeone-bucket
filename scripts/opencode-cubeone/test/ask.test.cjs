@@ -16,7 +16,7 @@ test('/ask selects a persistent primary agent and keeps the current model', () =
   assert.ok(config.commands.ask.template.includes('$ARGUMENTS'));
   assert.ok(!config.commands.ask.template.includes('!`'));
   assert.equal(config.agents.ask.mode, 'primary');
-  assert.equal(config.agents.ask.model, undefined);
+  assert.deepEqual(config.agents.ask.model, { providerID: 'cubeone-router', model: 'cubeone/researcher' });
   assert.equal(config.commands.ask.model, undefined);
   assert.equal(lf(config.agents.ask.system), lf(fs.readFileSync(path.join(root, 'agents/ask.md'), 'utf8')).trim());
 });
@@ -50,9 +50,9 @@ test('offline generator reproduces agent and command definitions without changin
   }
   assert.deepEqual({ ...generated.agents.ask, system: lf(generated.agents.ask.system) }, { ...config.agents.ask, system: lf(config.agents.ask.system) });
   assert.deepEqual(generated.commands.ask, config.commands.ask);
-  for (const name of ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer', 'explore', 'general']) {
-    assert.equal(config.agents[name].model.model, name === 'orchestrator' ? 'cubeone/auto-eu' : `cubeone/${name}`);
+  const defaults = { orchestrator: 'cubeone/architect', build: 'cubeone/auto-eu', plan: 'cubeone/architect', ask: 'cubeone/researcher' };
+  for (const name of ['orchestrator', 'architect', 'researcher', 'developer', 'quick', 'reviewer', 'explore', 'general', 'build', 'plan']) {
+    assert.equal(config.agents[name].model.model, defaults[name] ?? `cubeone/${name}`);
     assert.deepEqual(generated.agents[name].model, config.agents[name].model);
   }
-  assert.equal(generated.agents.ask.model, undefined);
 });
