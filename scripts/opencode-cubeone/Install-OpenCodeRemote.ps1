@@ -362,7 +362,7 @@ function Copy-PluginPayload {
 
 function New-LinuxPayload {
     param([string]$Source, [string]$Destination)
-    $managed = Join-Path $Source 'opencode.jsonc'
+    $managed = Join-Path $Source 'managed\opencode.jsonc'
     $text = [System.IO.File]::ReadAllText($managed)
     # Normalize to LF so multi-line needle matches work regardless of the editor that saved the source file.
     $text = $text.Replace("`r`n", "`n")
@@ -385,7 +385,9 @@ function New-LinuxPayload {
     [System.IO.File]::WriteAllText((Join-Path $Destination 'opencode.jsonc'), $text, $utf8)
     Copy-Item -LiteralPath (Join-Path $Source 'managed\rules') -Destination (Join-Path $Destination 'rules') -Recurse
     Copy-Item -LiteralPath (Join-Path $Source 'managed\vorgaben') -Destination (Join-Path $Destination 'vorgaben') -Recurse
-    Copy-Item -LiteralPath (Join-Path $Source 'managed\skills') -Destination (Join-Path $Destination 'skills') -Recurse
+    if (Test-Path -LiteralPath (Join-Path $Source 'managed\skills')) {
+        Copy-Item -LiteralPath (Join-Path $Source 'managed\skills') -Destination (Join-Path $Destination 'skills') -Recurse
+    }
     $plugins = Join-Path $Destination 'cubeone\plugins'
     New-Item -ItemType Directory -Path $plugins -Force | Out-Null
     foreach ($name in @('cubeone-stt', 'cubeone-pty', 'cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
@@ -399,7 +401,7 @@ function New-LinuxPayload {
     }
     $optionalRules = Join-Path $Source 'user\rules\optional'
     if (Test-Path -LiteralPath $optionalRules) {
-        New-Item -ItemType Directory -Path (Join-Path $userTo 'rules\optional') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $userTo 'rules') -Force | Out-Null
         Copy-Item -LiteralPath $optionalRules -Destination (Join-Path $userTo 'rules\optional') -Recurse
     }
 }

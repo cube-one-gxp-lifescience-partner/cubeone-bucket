@@ -22,6 +22,8 @@ try {
     foreach ($name in @('Build-OpenCodeCubeOne.ps1', 'Install-OpenCodeCubeOne.ps1', 'Install-OpenCodeRemote.ps1')) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot $name) -Destination $fixture -Force
     }
+    # The released 1.1.28 config still names the removed dcp-view plugin; the builder validates plugin references.
+    Copy-Item -LiteralPath (Join-Path $sourceRoot 'managed\opencode.jsonc') -Destination (Join-Path $fixture 'managed\opencode.jsonc') -Force
     $router = Join-Path $fixture 'plugins\cubeone-router'
     New-Item -ItemType Directory -Path (Join-Path $router 'test') -Force | Out-Null
     foreach ($file in $routerFiles) {
@@ -61,6 +63,8 @@ try {
         foreach ($entry in $zip.Entries) {
             if (-not $entry.Name) { continue }
             $relative = $entry.FullName.Replace('/', '\')
+            # The dcp-view plugin was removed on purpose.
+            if ($relative.StartsWith('plugins\cubeone-dcp-view\')) { continue }
             $built = Join-Path $capture $relative
             # The builder leaves declarations, maps, docs, typescript, effect sources and .bin out of the pty modules.
             $inModules = $relative.StartsWith($modules)

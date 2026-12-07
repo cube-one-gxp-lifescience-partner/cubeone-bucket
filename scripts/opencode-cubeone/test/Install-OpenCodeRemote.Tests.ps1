@@ -1688,15 +1688,14 @@ Describe 'New-LinuxPayload baseURL needle' {
             )
             $src = Join-Path $nlpSandbox ('src-' + [guid]::NewGuid().ToString('N'))
             $dst = Join-Path $nlpSandbox ('dst-' + [guid]::NewGuid().ToString('N'))
-            foreach ($dir in @('rules', 'vorgaben', 'cubeone')) {
+            foreach ($dir in @('managed\rules', 'managed\vorgaben')) {
                 New-Item -ItemType Directory -Path (Join-Path $src $dir) -Force | Out-Null
-                New-Item -ItemType Directory -Path (Join-Path $dst $dir) -Force | Out-Null
             }
+            New-Item -ItemType Directory -Path $dst -Force | Out-Null
             if ($WithSkills) {
-                New-Item -ItemType Directory -Path (Join-Path $src 'skills') -Force | Out-Null
-                New-Item -ItemType Directory -Path (Join-Path $dst 'skills') -Force | Out-Null
+                New-Item -ItemType Directory -Path (Join-Path $src 'managed\skills') -Force | Out-Null
             }
-            [System.IO.File]::WriteAllText((Join-Path $src 'opencode.jsonc'), $ManagedContent, $nlpUtf8)
+            [System.IO.File]::WriteAllText((Join-Path $src 'managed\opencode.jsonc'), $ManagedContent, $nlpUtf8)
             New-LinuxPayload -Source $src -Destination $dst
             $result = [System.IO.File]::ReadAllText((Join-Path $dst 'opencode.jsonc'))
             Remove-Item -LiteralPath $src -Recurse -Force

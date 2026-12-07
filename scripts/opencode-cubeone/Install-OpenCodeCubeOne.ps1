@@ -25,6 +25,16 @@
     administrators. It needs the SSH keys of the profile owner and passwordless sudo on the servers, and it runs
     only as the Windows user who owns the profile. As SYSTEM or as a different account it is deferred with the
     command to run once as that user; nothing is read, connected or sent.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$SourceDir,
+    # Also runs the remote setup (WSL, Linux SSH hosts). Without it nothing remote is touched.
+    [switch]$FullInstall,
+    # Require the installed managed tree to match the package before any personal or remote steps.
+    [switch]$RequireManagedUpdate
+)
+
 $ErrorActionPreference = 'Stop'
 
 $SidSystem = 'S-1-5-18'
@@ -271,8 +281,7 @@ function Test-CanWrite {
 function Install-ManagedConfiguration {
     param(
         [Parameter(Mandatory = $true)][string]$Staging,
-        [Parameter(Mandatory = $true)][string]$Target,
-        [Parameter(Mandatory = $true)][bool]$RequireUpdate
+        [Parameter(Mandatory = $true)][string]$Target
     )
 
     $elevated = Test-IsElevated
