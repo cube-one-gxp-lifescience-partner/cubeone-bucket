@@ -76,7 +76,7 @@ $SearchModel = '~openai/gpt-luna-latest'
 $SearchEndpoint = 'azure/eu'
 $WebSearchProvider = 'cubeone-zdr'
 # Pinned: OpenCode installs plugin packages from npm at startup.
-$PlannotatorPackage = '@plannotator/opencode@0.28.43'
+
 $MemoryPackage = 'opencode-mem@2.39.0'
 
 $AgentRoot = Join-Path $PSScriptRoot 'agents'
@@ -172,13 +172,20 @@ $Agents = [ordered]@{
             [ordered]@{ action = '*'; resource = '*'; effect = 'allow' }
         )
     }
-    # Referenced by @plannotator as a planning agent next to the orchestrator.
     plan         = [ordered]@{
         model       = 'cubeone/architect'
         mode        = 'primary'
         description = 'Plans and sequences work without editing files.'
-        permissions = $ReadOnly
+        permissions = @(
+            [ordered]@{ action = '*'; resource = '*'; effect = 'allow' }
+            [ordered]@{ action = 'edit'; resource = '*'; effect = 'deny' }
+            [ordered]@{ action = 'subagent'; resource = '*'; effect = 'deny' }
+            [ordered]@{ action = 'subagent'; resource = 'explore'; effect = 'allow' }
+            [ordered]@{ action = 'subagent'; resource = 'architect'; effect = 'allow' }
+            [ordered]@{ action = 'subagent'; resource = 'researcher'; effect = 'allow' }
+        )
     }
+
 }
 
 function Test-EuTag([string]$Tag) {
@@ -456,7 +463,7 @@ foreach ($key in $routerModelNames.Keys) {
         name         = $routerModelNames[$key]
         modalities   = [ordered]@{ input = @('text', 'image', 'pdf'); output = @('text') }
         capabilities = [ordered]@{ tools = $true; input = @('text', 'image', 'pdf'); output = @('text') }
-        limit        = [ordered]@{ context = 128000; output = 32000 }
+        limit        = [ordered]@{ context = 1000000; output = 32000 }
     }
 }
 
@@ -515,7 +522,7 @@ $config = [ordered]@{
         # The last matching statement wins and this document is read after the user's config, so a user
         # "plugin.use deny" cannot switch off a managed plugin. The resource is the package as configured.
         [ordered]@{ action = 'plugin.use'; resource = 'C:/ProgramData/opencode/cubeone/plugins/*'; effect = 'allow' }
-        [ordered]@{ action = 'plugin.use'; resource = $PlannotatorPackage; effect = 'allow' }
+        [ordered]@{ action = 'plugin.use'; resource = 'C:/ProgramData/opencode/cubeone/plugins/cubeone-dcp-view'; effect = 'allow' }
         [ordered]@{ action = 'plugin.use'; resource = $MemoryPackage; effect = 'allow' }
     )
     # GitLab's own MCP server (branded "cube git"): OAuth with dynamic client registration, pipelines, jobs and logs.
@@ -563,10 +570,8 @@ $config = [ordered]@{
             }
         }
         [ordered]@{
-            package = $PlannotatorPackage
+            package = 'C:/ProgramData/opencode/cubeone/plugins/cubeone-dcp-view'
             options = [ordered]@{
-                workflow       = 'plan-agent'
-                planningAgents = @('plan', 'orchestrator')
             }
         }
         # opencode-pty's "server" export is the V1 plugin. cubeone-pty loads the V2 entry.

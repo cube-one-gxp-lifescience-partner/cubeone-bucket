@@ -89,3 +89,33 @@ test('a missing header applies the default and a failing reload does not break t
   const reload = state.reloads;
   assert.equal(reload, 1);
 });
+
+
+test('the x-model-used header is exposed through router RPC', async () => {
+  const hooks = {};
+  const emitted = [];
+  let handlers;
+  const ctx = {
+    provider: { transform: async (callback) => callback({ update: () => {} }) },
+    model: { transform: async () => {}, reload: async () => {} },
+    rpc: { register: async (_contract, registered) => {
+      handlers = registered;
+      return { events: { emit: async (name, data) => { emitted.push({ name, data }); } } };
+    } },
+    session: { hook: async (name, callback) => { hooks[name] = callback; } },
+  };
+  await createPlugin({ baseURL, fetch: async () => new Response('{"pin":null}'), token: () => 'test-token',
+    subject: async () => 'synthetic_principal_123456789' }).setup(ctx);
+  await run(hooks, undefined);
+  assert.deepEqual(await handlers.getModel({ sessionID: 'ses_123' }), { model: null, revision: 1 });
+  const headers = { 'content-type': 'text/event-stream', 'x-model-used': 'anthropic/claude-opus-4-5' };
+  const response = new Response(completed, { status: 200, headers });
+  Object.defineProperty(response, 'url', { value: chatURL });
+  const request = new Request(chatURL, { method: 'POST', body: JSON.stringify({ model: model.id, messages: [], stream: true }) });
+  const event = { sessionID: 'ses_123', model, kind: 'primary', request, response };
+  await hooks['http.request'](event);
+  await hooks['http.response'](event);
+  await event.response.text();
+  assert.deepEqual(await handlers.getModel({ sessionID: 'ses_123' }), { model: 'anthropic/claude-opus-4-5', revision: 2 });
+  assert.deepEqual(emitted, [{ name: 'modelUpdated', data: { sessionID: 'ses_123', model: 'anthropic/claude-opus-4-5', revision: 2 } }]);
+});

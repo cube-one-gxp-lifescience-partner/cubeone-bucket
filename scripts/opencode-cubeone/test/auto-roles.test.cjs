@@ -97,14 +97,16 @@ function run(data, options = {}) {
 
 function assertRoles(config) {
   assert.equal(config.model, `${ROUTER}/${AUTO}`);
-  assert.deepEqual(config.agents.orchestrator.model, { providerID: ROUTER, model: AUTO });
-  for (const name of [...ROLES.filter((role) => role !== 'orchestrator'), ...BUILTIN_SUBAGENTS]) {
-    assert.deepEqual(config.agents[name].model, { providerID: ROUTER, model: `cubeone/${name}` }, name);
+  const defaults = { orchestrator: 'cubeone/architect', build: AUTO, plan: 'cubeone/architect', ask: 'cubeone/researcher' };
+  for (const name of [...ROLES, ...BUILTIN_SUBAGENTS, 'build', 'plan', 'ask']) {
+    assert.deepEqual(config.agents[name].model, {
+      providerID: ROUTER,
+      model: defaults[name] ?? `cubeone/${name}`,
+    }, name);
   }
   for (const name of BUILTIN_SUBAGENTS) {
     assert.deepEqual(Object.keys(config.agents[name]), ['model'], name);
   }
-  assert.equal(config.agents.ask.model, undefined);
 }
 
 function assertRouter(config) {
@@ -118,7 +120,7 @@ function assertRouter(config) {
   assert.deepEqual(provider.models[AUTO], {
     name: 'Auto (ZDR, EU)', modalities: { input: ['text', 'image', 'pdf'], output: ['text'] },
     capabilities: { tools: true, input: ['text', 'image', 'pdf'], output: ['text'] },
-    limit: { context: 128000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
   });
   for (const action of ['provider.use', 'integration.use']) {
     assert.ok(config.policies.some((rule) => rule.action === action && rule.resource === ROUTER && rule.effect === 'allow'));
@@ -141,7 +143,7 @@ function assertRouter(config) {
 test('managed root, roles, router shape, policies and plugins', () => {
   assertRoles(managed);
   assertRouter(managed);
-  assert.deepEqual(Object.keys(managed.agents).sort(), [...ROLES, ...BUILTIN_SUBAGENTS, 'ask'].sort());
+  assert.deepEqual(Object.keys(managed.agents).sort(), [...ROLES, ...BUILTIN_SUBAGENTS, 'ask', 'build', 'plan'].sort());
   const packages = managed.plugins.map((plugin) => plugin.package ?? plugin);
   assert.equal(packages[packages.indexOf('opencode-mem@2.39.0') + 1], 'C:/ProgramData/opencode/cubeone/plugins/cubeone-router');
   assert.equal(packages[packages.indexOf('C:/ProgramData/opencode/cubeone/plugins/cubeone-router') + 1],

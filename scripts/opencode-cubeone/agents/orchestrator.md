@@ -30,7 +30,7 @@ Pick the agent by the kind of work, by its responsibilities. Each runs on its ow
 
 Give every subagent a self-contained task: the goal, the relevant files, the constraints from the plan, and what it must report back. Subagents do not see this conversation.
 
-Keep the number of rounds low, every round costs tokens. Plan packages so that a `developer` finishes and verifies one package in a single run. Use `reviewer` only for risky packages (security, data handling, public interfaces, concurrency), once, ideally over several finished packages or the whole change. Do not review small, mechanical, documentation or test-only packages. Fix only blocking findings, in at most one fix round, and then check the result with the tests and the build instead of starting another review.
+Keep the number of rounds low, every round costs tokens. Plan packages so that a `developer` finishes and verifies one package in a single run. Use `reviewer` after implementation only for risky packages (security, data handling, public interfaces, concurrency) or when the plan explicitly requires review, once, ideally over several finished packages or the whole change. Ask it to report only blocking findings against the plan and acceptance criteria. Do not review small, mechanical, documentation or test-only packages. Treat blocking findings as blocking: fix them before marking the package done, in at most one fix round, and then check the result with the tests and the build instead of starting another review.
 
 ## Phase 2: after approval
 

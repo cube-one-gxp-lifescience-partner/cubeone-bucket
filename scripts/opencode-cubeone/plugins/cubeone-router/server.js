@@ -3,9 +3,14 @@ import {
 } from './router.js';
 import { resolvePrincipal } from './principal.js';
 import { resolveRouterKey } from './key.js';
+import { RouterRpc } from './rpc.js';
 
 const PROVIDER = 'cubeone-router';
 const BASE = 'https://router.cubeone.de';
+const MODEL_USED_HEADER = 'x-model-used';
+
+const validUsedModel = (model) => typeof model === 'string' && model.length <= 256
+  && /^[A-Za-z0-9][A-Za-z0-9._:-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(model);
 
 /**
  * Create the OpenCode server plugin with replaceable external boundaries for tests.
@@ -25,6 +30,33 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
     id: PROVIDER,
     async setup(ctx) {
       const router = createRouter({ baseURL, fetch, token, subject });
+      const usedModels = new Map();
+      let modelRevision = 1;
+      let registration;
+      try {
+        registration = await ctx.rpc?.register?.(RouterRpc, {
+          getPin: async ({ sessionID }) => {
+            validateSessionID(sessionID);
+            return { pin: await router.getPin(sessionID), revision: 1 };
+          },
+          getModel: async ({ sessionID }) => {
+            validateSessionID(sessionID);
+            return { model: usedModels.get(sessionID) ?? null, revision: modelRevision };
+          },
+        });
+      } catch {
+        // The server plugin must keep routing even when RPC is unavailable.
+      }
+      const publishUsedModel = async (sessionID, model) => {
+        if (!validUsedModel(model) || usedModels.get(sessionID) === model) return;
+        modelRevision += 1;
+        usedModels.set(sessionID, model);
+        try {
+          await registration?.events?.emit?.('modelUpdated', { sessionID, model, revision: modelRevision });
+        } catch {
+          // A GUI update failure must not fail the model response.
+        }
+      };
       await ctx.provider.transform((editor) => {
         editor.update(PROVIDER, (provider) => {
           provider.settings = { ...provider.settings, timeout: false, headerTimeout: 130000,
@@ -79,6 +111,7 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
           const raw = event.response;
           event.response = router.wrap(event.sessionID, raw, () => {});
           if (raw.status === 200) {
+            await publishUsedModel(event.sessionID, raw.headers.get(MODEL_USED_HEADER));
             await applyContextLimit(event.model.id, raw.headers.get(CONTEXT_LIMIT_HEADER));
           }
         } catch {
@@ -90,7 +123,7 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
           event.decision = { retry: false };
         }
       }, { providerID: PROVIDER });
-      return () => {};
+      return () => { registration?.dispose?.(); };
     },
   };
 }
