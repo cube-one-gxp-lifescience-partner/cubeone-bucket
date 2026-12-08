@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import plugin, { CallbackRelay, labelOf, McpRpc, unavailableNote } from "../server.js"
+import plugin, { CallbackRelay, disableNonDefault, labelOf, unavailableNote } from "../server.js"
 
 const servers = [
   { name: "cube-note", title: "Outline", status: { status: "connected" } },
@@ -49,78 +49,42 @@ test("the context hook adds the note for the session's directory", async () => {
   const input = { sessionID: "s", system: [] }
   await hook(input)
   assert.deepEqual(asked, { location: { directory: "C:/p" } })
-  // LAB11 is off by default in a new session, so it is not noted.
-  assert.equal((input.system ?? []).length, 0)
+  // LAB11 is on (not disabled by the start transform) and needs sign-in, so it is noted.
+  assert.match(input.system[0].text, /LAB11 \(Anmeldung nötig\)/)
 })
 
-async function setupPlugin(list) {
-  const hooks = {}
-  const handlers = {}
-  await plugin.setup({
-    session: { get: async () => ({ location: { directory: "C:/p" } }), hook: async (_name, callback) => (hooks.context = callback) },
-    tool: { hook: async (name, callback) => (hooks[name] = callback) },
-    mcp: { list: async () => list },
-    rpc: { register: async (_contract, implementation) => Object.assign(handlers, implementation) },
-  })
-  return { hooks, handlers }
-}
-
-const allServers = [
-  { name: "cube-git", status: { status: "connected" } },
-  { name: "cube-note", status: { status: "connected" } },
-  { name: "seo-audit", status: { status: "failed", error: "timeout" } },
-  { name: "lab11", status: { status: "needs_auth" } },
-]
-
-test("only cube-git and cube-note are enabled in a new session, even with the redmine integration", async () => {
-  const { hooks, handlers } = await setupPlugin({ data: allServers, integrations: [{ id: "redmine" }] })
-  assert.deepEqual((await handlers.getEnabled({ sessionID: "s" })).enabled.sort(), ["cube-git", "cube-note"])
-  const input = { sessionID: "s", system: [] }
-  await hooks.context(input)
-  assert.equal((input.system ?? []).length, 0)
+test("disableNonDefault turns off every MCP server except cube-git and cube-note", () => {
+  const config = new Map([
+    ["cube-git", {}],
+    ["cube-note", {}],
+    ["seo-audit", {}],
+    ["redmine", { url: "x" }],
+  ])
+  disableNonDefault({ list: () => config.entries() })
+  assert.equal(config.get("cube-git").disabled, false)
+  assert.equal(config.get("cube-note").disabled, false)
+  assert.equal(config.get("seo-audit").disabled, true)
+  assert.equal(config.get("redmine").disabled, true)
 })
 
-test("a server the user switches on is noted and its tools run, only in that session", async () => {
-  const { hooks, handlers } = await setupPlugin({ data: allServers })
-  await handlers.getEnabled({ sessionID: "a" })
-  await handlers.getEnabled({ sessionID: "b" })
-  await handlers.setEnabled({ sessionID: "a", server: "seo-audit", enabled: true })
-  const input = { sessionID: "a", system: [] }
-  await hooks.context(input)
-  assert.match(input.system[0].text, /seo-audit \(nicht erreichbar\)/)
-  assert.doesNotMatch(input.system[0].text, /LAB11|lab11/)
-  await hooks["execute.before"]({ sessionID: "a", tool: "seo-audit_seo_stand", input: {} })
-  await assert.rejects(hooks["execute.before"]({ sessionID: "b", tool: "seo-audit_seo_stand", input: {} }), /^Error: Fehler: .*seo-audit/)
-  await handlers.setEnabled({ sessionID: "a", server: "seo-audit", enabled: false })
-  await assert.rejects(hooks["execute.before"]({ sessionID: "a", tool: "seo-audit_seo_stand", input: {} }), /seo-audit/)
-})
-
-test("tools of default servers and non-MCP tools are never blocked, bad input is rejected", async () => {
-  const { hooks, handlers } = await setupPlugin({ data: allServers })
-  await handlers.getEnabled({ sessionID: "s" })
-  await hooks["execute.before"]({ sessionID: "s", tool: "cube-git_get_group", input: {} })
-  await hooks["execute.before"]({ sessionID: "s", tool: "read", input: {} })
-  await assert.rejects(handlers.setEnabled({ sessionID: "s", server: 1, enabled: true }), /invalid input/)
-  await assert.rejects(handlers.getEnabled({}), /invalid input/)
-})
-
-test("a failed server list is not remembered, so the defaults apply on the next try", async () => {
-  let fail = true
-  const handlers = {}
+test("the defaults are applied once at start, through the MCP config transform", async () => {
+  const transforms = []
+  const config = new Map([["cube-git", {}], ["seo-audit", {}]])
   await plugin.setup({
     session: { get: async () => ({ location: { directory: "C:/p" } }), hook: async () => {} },
-    mcp: { list: async () => { if (fail) throw new Error("down"); return { data: allServers } } },
-    rpc: { register: async (_contract, implementation) => Object.assign(handlers, implementation) },
+    rpc: { register: async () => undefined },
+    mcp: {
+      list: async () => ({ data: [] }),
+      transform: async (callback) => {
+        transforms.push(callback)
+        callback({ list: () => config.entries() })
+        return { dispose() {} }
+      },
+    },
   })
-  const warn = console.warn
-  console.warn = () => {}
-  try {
-    assert.deepEqual((await handlers.getEnabled({ sessionID: "s" })).enabled, [])
-  } finally {
-    console.warn = warn
-  }
-  fail = false
-  assert.deepEqual((await handlers.getEnabled({ sessionID: "s" })).enabled.sort(), ["cube-git", "cube-note"])
+  assert.equal(transforms.length, 1)
+  assert.equal(config.get("seo-audit").disabled, true)
+  assert.equal(config.get("cube-git").disabled, false)
 })
 
 function loadModule() {
@@ -163,7 +127,7 @@ test("the pill lists each server and opens the browser for a login", async () =>
       get: async (input) => (calls.push(["get", input.integrationID]), { data: { methods: [{ id: "m1", type: "oauth" }] } }),
       oauth: { connect: async (input) => (calls.push(["connect", input.methodID]), { data: { url: "https://lab11.cubeone.de/oauth/authorize?x" } }) },
     },
-    experimental: { mcp: { connect: async () => {}, setEnabled: async (input) => (calls.push(["setEnabled", input.server, input.enabled]), {}) } },
+    experimental: { mcp: { connect: async () => {}, disconnect: async () => {} } },
   }
   const session = { server: { id: "sidecar", client }, directory: "C:/p" }
   const controller = new AbortController()
@@ -223,33 +187,37 @@ test("the pill tolerates a missing input session and falls back to the current o
   cleanup()
 })
 
-test("the GUI contract equals the server contract", () => {
-  assert.deepEqual(loadModule().McpRpc, McpRpc)
-})
-
-test("the pill shows servers off in this chat and switches them through the plugin rpc", async () => {
+test("the pill switches servers with the native disconnect and connect", async () => {
   const gui = loadGui()
   const added = []
   const toasts = []
   const calls = []
-  let enabled = ["cube-note"]
+  let state = "connected"
   let failSwitch = false
-  const rpc = (contract) => {
-    assert.equal(contract.id, "cubeone-mcp.mcp")
-    return {
-      getEnabled: async (input, options) => (calls.push(["get", input.sessionID, options.location.directory]), { enabled }),
-      setEnabled: async (input) => {
-        calls.push(["set", input.sessionID, input.server, input.enabled])
-        if (failSwitch) throw new Error("rpc down")
-        enabled = input.enabled ? [...enabled, input.server] : enabled.filter((name) => name !== input.server)
-        return { enabled }
-      },
-    }
-  }
+  const mcpList = [
+    { name: "cube-note", title: "Outline", status: { status: "connected" } },
+    { name: "seo-audit", status: { status: "connected" } },
+  ]
   const client = {
-    mcp: { list: async () => ({ data: servers }) },
-    integration: { get: async () => ({ data: { connections: [] } }) },
-    rpc,
+    mcp: {
+      list: async () => ({
+        data: mcpList.map((server) => (server.name === "seo-audit" ? { ...server, status: { status: state } } : server)),
+      }),
+    },
+    integration: { get: async () => ({}) },
+    experimental: {
+      mcp: {
+        disconnect: async (input) => {
+          calls.push(["disconnect", input.server, input.location.directory])
+          if (failSwitch) throw new Error("native down")
+          state = "disabled"
+        },
+        connect: async (input) => {
+          calls.push(["connect", input.server, input.location.directory])
+          state = "connected"
+        },
+      },
+    },
   }
   const session = { id: "ses_1", server: { id: "sidecar", client }, directory: "C:/p" }
   const controller = new AbortController()
@@ -265,29 +233,25 @@ test("the pill shows servers off in this chat and switches them through the plug
   pill.show({ session })
   await new Promise((resolve) => setTimeout(resolve, 20))
   let view = pill.show({ session })
-  assert.deepEqual(calls[0], ["get", "ses_1", "C:/p"])
-  assert.equal(view.label, "MCP 1/2")
-  const lab = view.rows.find((row) => row.label === "LAB11")
-  assert.equal(lab.detail, "in diesem Chat aus")
-  assert.equal(toasts.length, 0)
-
-  lab.run()
+  assert.equal(view.label, "MCP 2/2")
+  const seo = view.rows.find((row) => row.label === "seo-audit")
+  seo.run()
   await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.deepEqual(calls.at(-1), ["set", "ses_1", "lab11", true])
+  assert.deepEqual(calls[0], ["disconnect", "seo-audit", "C:/p"])
   view = pill.show({ session })
-  assert.equal(view.rows.find((row) => row.label === "LAB11").detail, "Anmeldung nötig")
-  assert.equal(view.label, "MCP 1/3")
+  assert.equal(view.label, "MCP 1/1")
+  assert.equal(view.rows.find((row) => row.label === "seo-audit").detail, "aus")
 
-  view.rows.find((row) => row.label === "cube note").run()
+  view.rows.find((row) => row.label === "seo-audit").run()
   await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.deepEqual(calls.at(-1), ["set", "ses_1", "cube-note", false])
-  assert.equal(pill.show({ session }).rows.find((row) => row.label === "cube note").detail, "in diesem Chat aus")
+  assert.deepEqual(calls.at(-1), ["connect", "seo-audit", "C:/p"])
+  assert.equal(pill.show({ session }).label, "MCP 2/2")
 
   failSwitch = true
-  pill.show({ session }).rows.find((row) => row.label === "cube note").run()
+  pill.show({ session }).rows.find((row) => row.label === "seo-audit").run()
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(toasts.at(-1).variant, "error")
-  assert.equal(toasts.at(-1).description, "rpc down")
+  assert.equal(toasts.at(-1).description, "native down")
   controller.abort()
   cleanup()
 })
