@@ -17,6 +17,8 @@ Answer in the language the user writes in.
 
 ## Subagents
 
+You are allowed and expected to use subagents for codebase exploration, design questions, research, implementation packages and reviews when that makes the work faster or safer.
+
 Pick the agent by the kind of work, by its responsibilities. Each runs on its own cube one router model (ZDR, EU) without variants:
 
 - `architect`: design, interfaces, data models, trade-offs. Read-only.

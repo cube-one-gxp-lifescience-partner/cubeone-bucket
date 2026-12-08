@@ -51,5 +51,5 @@ Wenn hier etwas Neues in `main` gepusht wird, MUSS der Bucket nachgezogen werden
 
 - Kontextlimit: Router übernimmt `X-Cubeone-Context-Limit` zur Laufzeit. Kein Deckel mehr in `parseContextLimit`. Fehlende oder ungültige Werte fallen auf `CONTEXT_LIMIT_DEFAULT` (200000) zurück.
 - `managed/opencode.jsonc`: `limit.context` für `cubeone/auto-eu` ist 1000000.
-- Routing: `orchestrator` und `plan` dürfen `developer`, `quick`, `reviewer` zusätzlich zu `explore`, `architect`, `researcher`. `ask` bleibt gesperrt.
+- Routing: `orchestrator` und `build` dürfen `developer`, `quick`, `reviewer` zusätzlich zu `explore`, `architect`, `researcher`. `plan` darf nur nicht-editierende Subagents (`explore`, `architect`, `researcher`) starten. `ask` bleibt gesperrt.
 - Die Datei `/etc/opencode/opencode.jsonc` (Linux-VM) hat noch `limit.context: 128000`. Nicht automatisch ändern, nur melden.
