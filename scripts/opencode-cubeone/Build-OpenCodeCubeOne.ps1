@@ -80,7 +80,7 @@ try {
     }
     Copy-Item -LiteralPath $ptySource -Destination (Join-Path $staging 'plugins\cubeone-pty') -Recurse
     Remove-UnusedModuleFile -ModuleRoot (Join-Path $staging 'plugins\cubeone-pty\node_modules')
-    foreach ($name in @('cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router')) {
+    foreach ($name in @('cubeone-vorgaben', 'cubeone-mcp', 'cubeone-ssh-hosts', 'cubeone-cursor-skills', 'cubeone-redmine', 'cubeone-sale', 'cubeone-auto-pin', 'cubeone-router', 'cubeone-dcp-view')) {
         $target = Join-Path $staging "plugins\$name"
         New-Item -ItemType Directory -Path $target -Force | Out-Null
         Get-ChildItem -LiteralPath (Join-Path $root "plugins\$name") -File | Copy-Item -Destination $target

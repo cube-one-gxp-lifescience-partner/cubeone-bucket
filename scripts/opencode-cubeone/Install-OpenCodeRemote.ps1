@@ -24,6 +24,8 @@
 #>
 [CmdletBinding()]
 param(
+    # Package directory (the scoop app folder). -Path is accepted as an alias.
+    [Alias('Path')]
     [string]$SourceDir = $PSScriptRoot,
     [string]$ProfilePath = $env:USERPROFILE,
     [switch]$SkipWsl,

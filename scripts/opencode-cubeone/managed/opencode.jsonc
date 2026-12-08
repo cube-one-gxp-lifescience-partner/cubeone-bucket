@@ -48,7 +48,7 @@
             ]
           },
           "limit": {
-            "context": 128000,
+            "context": 1000000,
             "output": 32000
           }
         },
@@ -825,7 +825,7 @@
     },
     {
       "action": "plugin.use",
-      "resource": "@plannotator/opencode@0.28.43",
+      "resource": "C:/ProgramData/opencode/cubeone/plugins/cubeone-dcp-view",
       "effect": "allow"
     },
     {
@@ -966,6 +966,21 @@
         {
           "action": "subagent",
           "resource": "researcher",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "developer",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "quick",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "reviewer",
           "effect": "allow"
         }
       ]
@@ -1144,6 +1159,36 @@
           "action": "subagent",
           "resource": "*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "explore",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "architect",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "researcher",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "developer",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "quick",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "reviewer",
+          "effect": "allow"
         }
       ]
     },
@@ -1175,13 +1220,8 @@
       }
     },
     {
-      "package": "@plannotator/opencode@0.28.43",
+      "package": "C:/ProgramData/opencode/cubeone/plugins/cubeone-dcp-view",
       "options": {
-        "workflow": "plan-agent",
-        "planningAgents": [
-          "plan",
-          "orchestrator"
-        ]
       }
     },
     {
