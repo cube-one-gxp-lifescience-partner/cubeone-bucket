@@ -360,6 +360,21 @@ function Copy-PluginPayload {
         return
     }
     Get-ChildItem -LiteralPath $From -File | Copy-Item -Destination $To
+    if ($Name -eq 'cubeone-vorgaben') {
+        $helper = Join-Path $From 'bin\cursor-rule-helper'
+        if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+            throw 'Linux payload requires bin/cursor-rule-helper from a Linux x86_64 build.'
+        }
+        $bytes = [System.IO.File]::ReadAllBytes($helper)
+        if ($bytes.Length -lt 20 -or $bytes[0] -ne 127 -or $bytes[1] -ne 69 -or
+            $bytes[2] -ne 76 -or $bytes[3] -ne 70 -or $bytes[4] -ne 2 -or
+            $bytes[5] -ne 1 -or $bytes[18] -ne 62 -or $bytes[19] -ne 0) {
+            throw 'Linux payload Cursor helper must be an x86_64 ELF binary.'
+        }
+        $bin = Join-Path $To 'bin'
+        New-Item -ItemType Directory -Path $bin -Force | Out-Null
+        Copy-Item -LiteralPath $helper -Destination $bin
+    }
 }
 
 function New-LinuxPayload {
@@ -790,7 +805,16 @@ prune_md "$STAGE/vorgaben" "$ROOT/vorgaben"
 if [ -d "$STAGE/skills" ]; then
     prune_md "$STAGE/skills" "$ROOT/skills"
 fi
+[ "$(uname -m)" = x86_64 ] || { echo 'Cursor helper requires Linux x86_64' >&2; exit 1; }
+[ -f "$STAGE/cubeone/plugins/cubeone-vorgaben/bin/cursor-rule-helper" ] || { echo 'Linux Cursor helper missing' >&2; exit 1; }
 copy_tree "$STAGE/cubeone" "$ROOT/cubeone"
+CURSOR_HELPER="$ROOT/cubeone/plugins/cubeone-vorgaben/bin/cursor-rule-helper"
+if [ -n "$SUDO" ]; then
+    sudo -n chmod 755 "$CURSOR_HELPER"
+else
+    chmod 755 "$CURSOR_HELPER"
+fi
+test -x "$CURSOR_HELPER" || { echo 'Linux Cursor helper is not executable' >&2; exit 1; }
 if [ -n "$SUDO" ]; then
     sed "s#__CUBEONE_ROOT__#${ROOT}#g" "$STAGE/opencode.jsonc" | sudo -n tee "$ROOT/opencode.jsonc" >/dev/null
     sudo -n chmod -R a+rX "$ROOT"

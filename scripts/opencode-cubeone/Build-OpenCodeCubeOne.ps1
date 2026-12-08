@@ -15,7 +15,9 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Version
+    [Parameter(Mandatory = $true)][string]$Version,
+    # Build on Linux/WSL with cargo build --release --locked --target x86_64-unknown-linux-gnu.
+    [Parameter(Mandatory = $true)][string]$LinuxHelperPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +34,17 @@ foreach ($file in @('package.json', 'server.js', 'router.js', 'rpc.js', 'princip
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Router plugin is incomplete, missing $path"
     }
+}
+
+if (-not (Test-Path -LiteralPath $LinuxHelperPath -PathType Leaf)) {
+    throw 'Linux Cursor helper missing. Supply -LinuxHelperPath from a locked x86_64-unknown-linux-gnu build on Linux/WSL.'
+}
+$linuxHelper = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $LinuxHelperPath).Path)
+if ($linuxHelper.Length -lt 20 -or $linuxHelper[0] -ne 127 -or
+    $linuxHelper[1] -ne 69 -or $linuxHelper[2] -ne 76 -or $linuxHelper[3] -ne 70 -or
+    $linuxHelper[4] -ne 2 -or $linuxHelper[5] -ne 1 -or
+    $linuxHelper[18] -ne 62 -or $linuxHelper[19] -ne 0) {
+    throw 'Linux Cursor helper must be an x86_64 ELF binary, not a Windows executable.'
 }
 
 function Remove-UnusedModuleFile {
@@ -85,6 +98,45 @@ try {
         New-Item -ItemType Directory -Path $target -Force | Out-Null
         Get-ChildItem -LiteralPath (Join-Path $root "plugins\$name") -File | Copy-Item -Destination $target
     }
+
+    # Build the native mutation boundary from locked sources; never package a stale working-tree binary.
+    $helperSource = Join-Path $root 'native\cursor-rule-helper'
+    $helperBuild = Join-Path $staging 'cursor-helper-build'
+    # Use the installed GNU toolchain when the MSVC linker is unavailable.
+    $helperToolchain = @()
+    $helperRelease = Join-Path $helperBuild 'release'
+    if (-not (Get-Command link.exe -ErrorAction SilentlyContinue)) {
+        # The Rust GNU toolchain ships its own MinGW linker and libgcc_eh; a separate GCC often lacks the latter.
+        $gnuSysroot = (& rustc +stable-x86_64-pc-windows-gnu --print sysroot).Trim()
+        $gnuLib = Join-Path $gnuSysroot 'lib\rustlib\x86_64-pc-windows-gnu'
+        $gnuLinker = Join-Path $gnuLib 'bin\self-contained\x86_64-w64-mingw32-gcc.exe'
+        $gnuLibs = Join-Path $gnuLib 'lib\self-contained'
+        if (-not (Test-Path -LiteralPath $gnuLinker -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $gnuLibs 'libgcc_eh.a') -PathType Leaf)) {
+            throw 'Cursor helper needs either the MSVC linker or the Rust stable-x86_64-pc-windows-gnu toolchain.'
+        }
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = $gnuLinker
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = '-Lnative=' + $gnuLibs.Replace('\', '/')
+        $helperToolchain = @('+stable-x86_64-pc-windows-gnu', '--target', 'x86_64-pc-windows-gnu')
+        $helperRelease = Join-Path $helperBuild 'x86_64-pc-windows-gnu\release'
+    }
+    if ($helperToolchain.Count) {
+        & cargo $helperToolchain[0] build --target $helperToolchain[2] --release --locked --manifest-path (Join-Path $helperSource 'Cargo.toml') --target-dir $helperBuild
+    } else {
+        & cargo build --release --locked --manifest-path (Join-Path $helperSource 'Cargo.toml') --target-dir $helperBuild
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Cursor rule helper build failed with exit $LASTEXITCODE"
+    }
+    $helperBin = Join-Path $staging 'plugins\cubeone-vorgaben\bin'
+    New-Item -ItemType Directory -Path $helperBin -Force | Out-Null
+    $windowsHelper = Join-Path $helperRelease 'cursor-rule-helper.exe'
+    if (-not (Test-Path -LiteralPath $windowsHelper -PathType Leaf)) {
+        throw 'Windows Cursor helper build produced no executable.'
+    }
+    Copy-Item -LiteralPath $windowsHelper -Destination $helperBin
+    [System.IO.File]::WriteAllBytes((Join-Path $helperBin 'cursor-rule-helper'), $linuxHelper)
+    Remove-Item -LiteralPath $helperBuild -Recurse -Force
 
     # Validate: every plugin path referenced in managed/opencode.jsonc must exist in the staging area.
     $configText = Get-Content -LiteralPath (Join-Path $root 'managed\opencode.jsonc') -Raw

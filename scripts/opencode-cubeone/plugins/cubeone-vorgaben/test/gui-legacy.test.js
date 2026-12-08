@@ -136,7 +136,8 @@ test("the pill shows what main lists, mandatory rules without a button, and togg
       }
     },
   })
-  const pill = added[0]
+  const pill = added.find((item) => item.id === "vorgaben")
+  assert.equal(added.find((item) => item.id === "cursor-rules").show({}), undefined)
   assert.equal(pill.show({}).rows[0].id, "loading")
   await new Promise((resolve) => setTimeout(resolve, 10))
   const view = pill.show({})

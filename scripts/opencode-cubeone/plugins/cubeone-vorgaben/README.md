@@ -1,5 +1,60 @@
 # cubeone-vorgaben
 
+## V2 Cursor-Regelcommands (Integrationspaket)
+
+`/rule`, `/rules` und `/unrule` werden über `ctx.command.transform` registriert.
+`/rules` akzeptiert keine Argumente oder Anhänge. Es verwendet denselben
+sessiongebundenen Read-only-Lister wie die Desktop-Pill und zeigt ausschließlich
+Dateinamen und `alwaysApply` als JSON über `ctx.session.synthetic` an. Das schreibt
+nur eine Ausgabenachricht in die Sitzung, keine Projektdatei, und startet weder
+Modelllauf noch Tools. Agent und Berechtigungen bleiben unverändert. Fehlt die
+V2-Ausgabe-API, wird abgebrochen. Discovery ist keine native, handle-relative
+Lese-API; adversariale parallele Linkwechsel beim Lesen sind nicht ausgeschlossen.
+
+`/rule file=design.mdc icons must be blue` erstellt oder ändert genau diese Datei.
+Das optionale führende `file=<basename>.mdc` wird serverseitig gebunden, nicht vom
+Modell gewählt. Traversal, doppelte Bindungen, Anhänge und Windows-Gerätenamen
+werden abgewiesen. Ohne Dateiangabe erstellt `/rule` eine eindeutig benannte neue
+Datei; `/unrule` wählt ohne Dateiangabe nur bei genau einer vorhandenen Regel,
+sonst verlangt es eine explizite Bindung. `/unrule file=design.mdc` löscht die
+vollständige Datei, mit zusätzlichem Freitext entfernt es gezielt Regelinhalt.
+
+Planung verwendet ausschließlich `ctx.experimental.generate.text` mit dem
+Standardmodell und ohne Sitzung, Tools, Agentwechsel oder Berechtigungsänderung.
+Die JSON-Antwort enthält nur den neuen MDC-Inhalt (bei unrule auch null); sie
+entscheidet niemals über Pfade. Fehlerhafte Antworten führen zu keinem Commit.
+Der finale Inhalt wird über `ctx.session.synthetic` ausgegeben. Die statischen
+Agent-Templates wurden aus Managed-Konfiguration und Generator-Ausgabe entfernt;
+die Commands werden ausschließlich vom Runtime-Plugin registriert.
+
+**Konfliktgrenze:** Der native Helper akzeptiert `create/update/delete`,
+Projektwurzel und validierten Basename. Stdin enthält vier Little-Endian-Bytes
+für die Länge des erwarteten Originalinhalts, diese Originalbytes und danach den
+neuen UTF-8-Inhalt (maximal jeweils 64 KiB). Alle kooperierenden Mutationen halten
+einen exklusiven nativen Lock auf `.cursor/rules/.cursor-rule.lock`; die Lockdatei
+bleibt bestehen und darf nicht während laufender Commands gelöscht werden.
+Unmittelbar vor Commit wird der erwartete Inhalt unter Lock verglichen. Bei
+Konflikten wird nichts geändert und es muss neu gelesen/geplant werden.
+Neuanlagen überschreiben auch konkurrierend erzeugte Dateien niemals.
+
+Linux verwendet handle-relative No-follow-Zugriffe, flock und für Updates einen
+atomaren Rename, für Neuanlagen linkat ohne Ersetzen. Externe, nicht kooperierende
+Schreiber können zwischen Vergleich und Rename/Unlink eingreifen: **kein garantiert
+atomarer CAS gegen solche Schreiber**. Windows schützt Verzeichnisse gegen Löschen
+und vorhandene Zieldateien mit Share-Mode 0 gegen konkurrierende Handles während
+Vergleich/Commit. Updates bleiben im geschützten Handle und werden in-place
+geschrieben: kein crash-atomarer Replace, IO-Fehler können Teiländerungen hinterlassen.
+Bestehende Memory-Mappings oder privilegierte Eingriffe sind nicht abgedeckt.
+Beide Plattformen weisen Symlinks/Reparse-Points und mehrfach verlinkte Ziele ab.
+Discovery und JS-Snapshot bleiben nicht-adversariale Lese-APIs.
+
+Windows-Paketbuild: Cargo `--release --locked`; ohne MSVC-Linker wird das bereits
+installierte Rust-GNU-Toolchain mit GCC verwendet. Linux benötigt einen separaten
+Build und das Binary in `plugins/cubeone-vorgaben/bin/cursor-rule-helper`.
+Tests/Builds wurden vom Subagent nicht ausgeführt. Der Aufrufer muss die Node-Tests
+im Plugin und Repository sowie `cargo test` und Release-Builds auf Windows/Linux
+und einen tatsächlichen V2-Command-Aufruf prüfen.
+
 Das OpenCode-Plugin stellt Vorgaben im Modellkontext bereit und ergänzt passende Vorgaben bei
 Dateizugriffen. Im Router-Modus kommen die Vorgaben vom cube one Router; der lokale Legacy-Modus
 bleibt nutzbar. Das Plugin muss in OpenCode geladen und konfiguriert sein.
@@ -81,6 +136,24 @@ schaltet dieses Router-Gate nicht ab. Das Gate prüft nur die unterstützten Dat
 Das Gate vor der Ausführung betrifft dabei schreibende Dateitools; `read` wird nach der Ausführung
 ausgewertet. Es erzwingt nicht, dass das Modell die Vorgaben tatsächlich einhält. Bei einem Lade- oder
 Setupfehler des Plugins ist nicht garantiert, dass OpenCode insgesamt fail-closed bleibt.
+
+## Cursor-Regeln im Sitzungsprojekt
+
+In beiden Modi liest das Plugin `.mdc`-Dateien unter `.cursor/rules` im Verzeichnis der jeweiligen
+Sitzung, auch in Unterordnern. Beim nächsten Zugriff erkennt es Änderungen, neue Dateien und
+Löschungen. Es sucht weder in anderen Sitzungsprojekten noch in übergeordneten Verzeichnissen.
+
+`alwaysApply: true` fügt den Regeltext im `context`-Hook ein. Andere Regeln werden nur bei passenden
+`globs` über die unterstützten Dateitools bereitgestellt. Globs werden gegen projekt-relative Pfade
+geprüft; Pfade außerhalb des Projekts werden auch über Symlinks nicht berücksichtigt. Beim ersten
+passenden Schreibversuch pro Sitzung und Regelversion fordert das Plugin mit dem Regeltext zum
+Wiederholen auf. Nach einem erfolgreichen Dateizugriff ergänzt es Treffer im Tool-Ergebnis.
+Regeln ohne `alwaysApply: true` und ohne Globs werden nicht automatisch eingefügt.
+
+Die separate Desktop-Pill **Cursor-Regeln** zeigt die Regeln der aktiven Sitzung schreibgeschützt an.
+Sie fragt dazu ausschließlich Metadaten beim Server dieser Sitzung ab und aktualisiert die Anzeige
+regelmäßig. Die Regeln sind nicht über **Richtlinien**, die Legacy-Deaktivierungsdatei oder `gate`
+abschaltbar. Die bestehenden Richtlinien-RPCs bleiben getrennt.
 
 ## Legacy-Modus und Umstellung
 

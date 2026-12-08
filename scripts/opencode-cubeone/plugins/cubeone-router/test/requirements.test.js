@@ -247,13 +247,14 @@ test('fragmented UTF-8 and SSE lines retain their data through a valid finish an
   assert.equal(completed, true);
 });
 
-test('retry policy vetoes 422 and 503 for the router', async () => {
+test('retry policy vetoes 503 for the router and allows retry on 422', async () => {
   const hooks = {};
   const ctx = { options: {}, location: { directory: '/fake' }, provider: { transform: async (cb) => cb({ update: () => {} }) }, session: { hook: async (name, cb) => { hooks[name] = cb; }, get: async () => ({ id: 'ses_123', location: { directory: '/fake' } }) }, rpc: { register: async () => ({ events: { emit: async () => {} } }) } };
   await createPlugin({ fetch: async () => new Response('{}'), token: () => 'fake-key', subject: async () => id }).setup(ctx);
-  for (const status of [422, 503]) {
-    const event = { model: { providerID: 'cubeone-router', id: 'cubeone/auto-eu' }, error: { status }, decision: { retry: true, delay: 0 } };
-    await hooks.retry(event);
-    assert.deepEqual(event.decision, { retry: false });
-  }
+  const event503 = { model: { providerID: 'cubeone-router', id: 'cubeone/auto-eu' }, error: { status: 503 }, decision: { retry: true, delay: 0 } };
+  await hooks.retry(event503);
+  assert.deepEqual(event503.decision, { retry: false });
+  const event422 = { model: { providerID: 'cubeone-router', id: 'cubeone/auto-eu' }, error: { status: 422 }, decision: { retry: true, delay: 0 } };
+  await hooks.retry(event422);
+  assert.deepEqual(event422.decision, { retry: true, delay: 0 });
 });

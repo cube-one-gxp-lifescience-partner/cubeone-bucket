@@ -174,7 +174,7 @@ test('non-200 router responses preserve status and safe retry metadata without l
     assert.equal(safe.status, status);
     assert.equal(safe.headers.get('retry-after'), '17');
     assert.equal(safe.headers.get('retry-after-ms'), '2100');
-    assert.equal(safe.headers.get('x-should-retry'), [422, 503].includes(status) ? 'false' : null);
+    assert.equal(safe.headers.get('x-should-retry'), status === 503 ? 'false' : null);
     assert.equal(safe.headers.get('x-secret'), null);
     assert.ok(!safe.statusText.includes('synthetic-key'));
     assert.ok(!(await safe.text()).includes('synthetic-key'));

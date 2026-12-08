@@ -28,18 +28,18 @@ const rules = [
 ];
 
 function harness(gui, clients) {
-  let pill;
+  const pills = new Map();
   let current;
   const cleanup = gui.default.setup({
     t: (key) => key,
-    add: (_, value) => { pill = value; },
+    add: (_, value) => { pills.set(value.id, value); },
     sessions: { current: () => current },
     servers: { get: (id) => clients[id] },
     signal: new AbortController().signal,
     options: { router: { baseURL: 'https://router.example' } },
   });
   return {
-    show(session) { current = session; return pill.show({ session }); },
+    show(session, id = 'vorgaben') { current = session; return pills.get(id).show({ session }); },
     cleanup,
   };
 }
@@ -94,6 +94,34 @@ test('local and remote sessions use their own authoritative RPC and toggle only 
     await flush();
     assert.deepEqual(remote.calls[1][1], { name: 'remote_rule', disabled: true });
     assert.deepEqual(remote.calls[1][2].location, { directory: '/remote' });
+  } finally { ui.cleanup(); }
+});
+
+test('the read-only Cursor pill ignores replies from the previous session', async () => {
+  const gui = loadGui();
+  let finish;
+  const calls = [];
+  const ui = harness(gui, { ssh: { client: { rpc: (contract) => {
+    assert.equal(contract.id, 'cubeone-vorgaben.cursor');
+    assert.deepEqual(Object.keys(contract.methods), ['list']);
+    return { list: ({ sessionID }, { location }) => {
+      calls.push([sessionID, location]);
+      return sessionID === 'first' ? new Promise((resolve) => { finish = resolve; })
+        : Promise.resolve([{ name: 'second.mdc', alwaysApply: true }]);
+    } };
+  } } } });
+  const first = { ...session('ssh', '/first'), id: 'first' };
+  const second = { ...session('ssh', '/second'), id: 'second' };
+  try {
+    assert.equal(ui.show(first, 'cursor-rules'), undefined);
+    assert.equal(ui.show(second, 'cursor-rules'), undefined);
+    await flush();
+    finish([{ name: 'first.mdc', alwaysApply: false }]);
+    await flush();
+    assert.deepEqual(ui.show(second, 'cursor-rules').rows, [
+      { id: 'second.mdc', label: 'second.mdc', icon: 'lock', detail: 'cursor.always' },
+    ]);
+    assert.deepEqual(calls, [['first', { directory: '/first' }], ['second', { directory: '/second' }]]);
   } finally { ui.cleanup(); }
 });
 

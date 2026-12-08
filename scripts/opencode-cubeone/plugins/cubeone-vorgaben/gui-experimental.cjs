@@ -49,6 +49,26 @@ const RulesRpc = {
   },
   events: {},
 }
+const CursorRulesRpc = {
+  id: "cubeone-vorgaben.cursor",
+  methods: {
+    list: {
+      input: {
+        type: "object", properties: { sessionID: { type: "string" } },
+        required: ["sessionID"], additionalProperties: false,
+      },
+      output: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { name: { type: "string" }, alwaysApply: { type: "boolean" } },
+          required: ["name", "alwaysApply"], additionalProperties: false,
+        },
+      },
+    },
+  },
+  events: {},
+}
 const REFRESH_MS = 30_000
 const validName = (name) => typeof name === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)
   && !/[^a-z0-9_-]/.test(name)
@@ -280,6 +300,69 @@ function setupLegacy(ctx) {
   return () => { disposed = true; clearInterval(timer) }
 }
 
+function setupCursorPill(ctx) {
+  const [rules, setRules] = createSignal([])
+  let active
+  let disposed = false
+  const clientOf = (session) => {
+    const server = ctx.servers?.get?.(session.server?.id) ?? session.server
+    if (server?.connected === false || server?.compatible === false) return undefined
+    return server?.client
+  }
+  const valid = (target) => !disposed && active === target
+    && isCurrentSession(ctx, target.session) && clientOf(target.session) === target.client
+  const load = async (target) => {
+    if (!valid(target) || target.loading) return
+    target.loading = true
+    try {
+      const { session, client } = target
+      const location = session.location?.workspaceID === undefined
+        ? { directory: session.directory }
+        : { directory: session.directory, workspaceID: session.location.workspaceID }
+      const next = await client.rpc(CursorRulesRpc).list({ sessionID: session.id }, { location, signal: ctx.signal })
+      if (valid(target)) setRules(Array.isArray(next) ? next.filter((rule) =>
+        typeof rule?.name === "string" && typeof rule.alwaysApply === "boolean") : [])
+    } catch {
+      if (valid(target)) setRules([])
+    } finally {
+      target.loading = false
+    }
+  }
+  const timer = setInterval(() => { if (active) void load(active) }, REFRESH_MS)
+  timer.unref?.()
+  ctx.add(ComposerPill, {
+    id: "cursor-rules",
+    order: -8,
+    show: ({ session }) => {
+      if (!session?.id || session.pending || !session.directory || !isCurrentSession(ctx, session)) return undefined
+      if (session.location && session.location.directory !== session.directory) return undefined
+      const client = clientOf(session)
+      if (!client?.rpc) return undefined
+      if (!active || !valid(active) || active.session.id !== session.id || active.client !== client) {
+        active = {
+          client,
+          session: {
+            id: session.id, key: session.key, visit: session.visit, directory: session.directory,
+            server: session.server, location: { workspaceID: session.location?.workspaceID },
+          },
+        }
+        setRules([])
+        void load(active)
+      }
+      const current = rules()
+      if (!current.length) return undefined
+      return {
+        label: ctx.t("cursor.pill"), icon: "lock",
+        rows: current.map((rule) => ({
+          id: rule.name, label: rule.name, icon: "lock",
+          detail: ctx.t(rule.alwaysApply ? "cursor.always" : "cursor.scoped"),
+        })),
+      }
+    },
+  })
+  return () => { disposed = true; active = undefined; clearInterval(timer) }
+}
+
 // Match the server's configuration switch; an RPC error must never select legacy storage.
 const usesRouter = (options) => options?.router !== undefined && options.router !== false
 
@@ -291,6 +374,9 @@ exports.default = Plugin.define({
   i18n: {
     en: {
       pill: "Policies",
+      "cursor.pill": "Cursor rules",
+      "cursor.always": "Always applied",
+      "cursor.scoped": "Project rule",
       title: "Policies",
       "tier.mandatory": "mandatory",
       "tier.optional.on": "optional · active",
@@ -306,6 +392,9 @@ exports.default = Plugin.define({
     },
     de: {
       pill: "Richtlinien",
+      "cursor.pill": "Cursor-Regeln",
+      "cursor.always": "Gilt immer",
+      "cursor.scoped": "Projektregel",
       title: "Richtlinien",
       "tier.mandatory": "Pflicht",
       "tier.optional.on": "optional · aktiv",
@@ -328,7 +417,11 @@ exports.default = Plugin.define({
     })
   },
   setup(ctx) {
-    if (!usesRouter(ctx.options)) return setupLegacy(ctx)
+    const cleanupCursor = setupCursorPill(ctx)
+    if (!usesRouter(ctx.options)) {
+      const cleanupLegacy = setupLegacy(ctx)
+      return () => { cleanupCursor(); cleanupLegacy() }
+    }
     const [state, setState] = createSignal(undefined)
     let active
     let disposed = false
@@ -420,6 +513,6 @@ exports.default = Plugin.define({
         return { ...base, label: offCount ? `${base.label} (${offCount})` : base.label, tone: offCount ? "warning" : undefined, rows }
       },
     })
-    return () => { disposed = true; active = undefined; clearInterval(timer) }
+    return () => { cleanupCursor(); disposed = true; active = undefined; clearInterval(timer) }
   },
 })

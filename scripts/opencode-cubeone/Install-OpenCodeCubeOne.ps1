@@ -637,7 +637,7 @@ function Invoke-RemoteSetupStep {
 }
 
 $SourceDir = [System.IO.Path]::GetFullPath($SourceDir)
-foreach ($required in @('managed\opencode.jsonc', 'managed\rules', 'managed\vorgaben', 'plugins\cubeone-stt\dist\gui-experimental.cjs', 'plugins\cubeone-stt\dist\server.js', 'plugins\cubeone-pty\server.js', 'plugins\cubeone-pty\node_modules\opencode-pty', 'plugins\cubeone-vorgaben\server.js', 'plugins\cubeone-vorgaben\gui-experimental.cjs', 'plugins\cubeone-mcp\server.js', 'plugins\cubeone-mcp\gui-experimental.cjs', 'plugins\cubeone-ssh-hosts\gui-experimental.cjs', 'plugins\cubeone-ssh-hosts\package.json', 'plugins\cubeone-cursor-skills\server.js', 'plugins\cubeone-redmine\server.js', 'plugins\cubeone-sale\server.js', 'plugins\cubeone-sale\sale.js', 'plugins\cubeone-auto-pin\server.js', 'plugins\cubeone-auto-pin\pin.js', 'plugins\cubeone-router\package.json', 'plugins\cubeone-router\server.js', 'plugins\cubeone-router\router.js', 'plugins\cubeone-router\rpc.js', 'plugins\cubeone-router\principal.js', 'plugins\cubeone-router\key.js', 'plugins\cubeone-router\gui-experimental.cjs', 'managed\skills\design-patterns\SKILL.md', 'Install-OpenCodeRemote.ps1', 'Set-OpenCodePrincipal.ps1', 'user\opencode.jsonc', 'user\opencode-mem.jsonc', 'user\vorgaben', 'user\rules\optional')) {
+foreach ($required in @('managed\opencode.jsonc', 'managed\rules', 'managed\vorgaben', 'plugins\cubeone-stt\dist\gui-experimental.cjs', 'plugins\cubeone-stt\dist\server.js', 'plugins\cubeone-pty\server.js', 'plugins\cubeone-pty\node_modules\opencode-pty', 'plugins\cubeone-vorgaben\server.js', 'plugins\cubeone-vorgaben\gui-experimental.cjs', 'plugins\cubeone-vorgaben\bin\cursor-rule-helper.exe', 'plugins\cubeone-mcp\server.js', 'plugins\cubeone-mcp\gui-experimental.cjs', 'plugins\cubeone-ssh-hosts\gui-experimental.cjs', 'plugins\cubeone-ssh-hosts\package.json', 'plugins\cubeone-cursor-skills\server.js', 'plugins\cubeone-redmine\server.js', 'plugins\cubeone-sale\server.js', 'plugins\cubeone-sale\sale.js', 'plugins\cubeone-auto-pin\server.js', 'plugins\cubeone-auto-pin\pin.js', 'plugins\cubeone-router\package.json', 'plugins\cubeone-router\server.js', 'plugins\cubeone-router\router.js', 'plugins\cubeone-router\rpc.js', 'plugins\cubeone-router\principal.js', 'plugins\cubeone-router\key.js', 'plugins\cubeone-router\gui-experimental.cjs', 'managed\skills\design-patterns\SKILL.md', 'Install-OpenCodeRemote.ps1', 'Set-OpenCodePrincipal.ps1', 'user\opencode.jsonc', 'user\opencode-mem.jsonc', 'user\vorgaben', 'user\rules\optional')) {
     if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $required))) {
         throw "Package is incomplete, missing $required"
     }
@@ -662,6 +662,10 @@ try {
         New-Item -ItemType Directory -Path $target -Force | Out-Null
         Get-ChildItem -LiteralPath (Join-Path $SourceDir "plugins\$name") -File | Copy-Item -Destination $target
     }
+
+    $helperTarget = Join-Path $staging 'cubeone\plugins\cubeone-vorgaben\bin'
+    New-Item -ItemType Directory -Path $helperTarget -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $SourceDir 'plugins\cubeone-vorgaben\bin\cursor-rule-helper.exe') -Destination $helperTarget
 
     Install-ManagedConfiguration -Staging $staging -Target (Join-Path $env:ProgramData 'opencode')
     # Legacy callers may continue after a skipped update. The configuration package requires actual content parity.

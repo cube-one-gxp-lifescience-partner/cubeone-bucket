@@ -345,7 +345,7 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
         || (/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(retryAfter)
           && Number.isFinite(Date.parse(retryAfter))))) headers.set('retry-after', retryAfter);
       if (retryMillis && /^\d{1,9}$/.test(retryMillis)) headers.set('retry-after-ms', retryMillis);
-      if ([422, 503].includes(response.status)) headers.set('x-should-retry', 'false');
+      if (response.status === 503) headers.set('x-should-retry', 'false');
       if (response.body) void response.body.cancel().catch(() => {});
       const body = [204, 205, 304].includes(response.status) ? null
         : `{"error":{"message":"Router request failed (HTTP ${response.status})"}}`;

@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto"
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import disabledSync from "./disabled-sync.cjs"
 import os from "node:os"
 import path from "node:path"
@@ -9,6 +9,7 @@ import { resolvePrincipal } from "./principal.js"
 import { loadRouterRules } from "./router-rules.js"
 import { createRouterRulesCache } from "./router-rules-cache.js"
 import { createWarn } from "./warn.js"
+import { setupCursorCommands } from "./cursor-commands.js"
 import {
   FILE_TOOLS,
   WRITING_TOOLS,
@@ -124,8 +125,259 @@ function stamp(dirs) {
     .join("|")
 }
 
+// Keep in sync with the read-only contract in gui-experimental.cjs.
+const CursorRulesRpc = {
+  id: "cubeone-vorgaben.cursor",
+  methods: {
+    list: {
+      input: {
+        type: "object", properties: { sessionID: { type: "string" } },
+        required: ["sessionID"], additionalProperties: false,
+      },
+      output: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { name: { type: "string" }, alwaysApply: { type: "boolean" } },
+          required: ["name", "alwaysApply"], additionalProperties: false,
+        },
+      },
+    },
+  },
+  events: {},
+}
+
+function inside(directory, file) {
+  const relative = path.relative(directory, file)
+  return relative && !path.isAbsolute(relative) && relative !== ".."
+    && !relative.startsWith(`..${path.sep}`) ? relative.split(path.sep).join("/") : undefined
+}
+
+function realPathForWrite(file) {
+  try {
+    return realpathSync(file)
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error
+    try {
+      lstatSync(file)
+    } catch (missing) {
+      const parent = path.dirname(file)
+      if (missing.code === "ENOENT" && parent !== file) {
+        return path.join(realPathForWrite(parent), path.basename(file))
+      }
+      throw missing
+    }
+    // A dangling symlink is not a new file in the project.
+    throw error
+  }
+}
+
+function cursorFiles(directory) {
+  const base = path.join(directory, ".cursor", "rules")
+  const files = []
+  const walk = (folder) => {
+    try {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const file = path.join(folder, entry.name)
+        if (entry.isDirectory()) walk(file)
+        else if (entry.isFile() && /\.mdc$/i.test(entry.name)) {
+          const info = statSync(file)
+          files.push([file, info.mtimeMs, info.ctimeMs, info.size])
+        }
+      }
+    } catch {
+      // A missing or unreadable directory contributes no rules.
+    }
+  }
+  try {
+    if (inside(realpathSync(directory), realpathSync(base))) walk(base)
+  } catch {
+    // The project need not have a Cursor rules directory.
+  }
+  return files.sort(([left], [right]) => left.localeCompare(right))
+}
+
+function stripYamlComment(value) {
+  let quoted = false
+  let quote
+  let escaped = false
+  let out = ""
+  for (const char of value) {
+    if (escaped) {
+      out += char
+      escaped = false
+      continue
+    }
+    if (quoted) {
+      out += char
+      if (char === "\\") escaped = true
+      else if (char === quote) quoted = false
+      continue
+    }
+    if (char === "#") break
+    if (char === '"' || char === "'") {
+      quoted = true
+      quote = char
+    }
+    out += char
+  }
+  return out.trim()
+}
+
+function cursorFrontmatter(source) {
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(source)
+  if (!match) return undefined
+  const attrs = {}
+  let listKey
+  for (const line of match[1].split("\n")) {
+    const item = /^\s+-\s+(.+)$/.exec(line)
+    if (item && listKey) {
+      attrs[listKey].push(stripYamlComment(item[1]))
+      continue
+    }
+    listKey = undefined
+    const field = /^([\w-]+):\s*(.*)$/.exec(line)
+    if (!field) continue
+    const [, key, value] = field
+    const stripped = stripYamlComment(value)
+    if (!stripped) {
+      attrs[key] = []
+      listKey = key
+      continue
+    }
+    attrs[key] = stripped
+  }
+  return { attrs, body: source.slice(match[0].length).trim() }
+}
+
+function cursorRule(base, file) {
+  const name = inside(base, file)
+  const source = readFileSync(file, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n")
+  const parsed = cursorFrontmatter(source)
+  if (!parsed?.body) return undefined
+  const alwaysApply = parsed.attrs.alwaysApply === "true"
+  const list = parsed.attrs.globs
+  const scalar = typeof list === "string" ? list.replace(/^(['"])(.*)\1$/, "$2") : ""
+  const patterns = (Array.isArray(list) ? list : scalar.split(/,(?![^{}]*\})/))
+    .map((pattern) => pattern.trim().replace(/^(['"])(.*)\1$/, "$2").replace(/^\.\//, ""))
+    .filter(Boolean)
+  const version = createHash("sha256").update(JSON.stringify([file, source])).digest("hex")
+  return { id: version, name, alwaysApply, patterns, version, body: parsed.body }
+}
+
+function createCursorRules(ctx, deps = {}) {
+  let matcher
+  let ownMatcher
+  if (Object.hasOwn(deps, "matchCursorRules")) matcher = deps.matchCursorRules
+  else {
+    matcher = (deps.createCursorMatcher ?? (() => createBoundedMatcher()))()
+    ownMatcher = matcher
+  }
+  const projects = new Map()
+  const sessions = new Map()
+  const stateOf = (sessionID) => {
+    let state = sessions.get(sessionID)
+    if (!state) {
+      state = { visible: new Set() }
+      sessions.set(sessionID, state)
+    }
+    return state
+  }
+  const visible = (messages) => {
+    const found = new Set()
+    const text = typeof messages === "string" ? messages : JSON.stringify(messages ?? [])
+    for (const match of text.matchAll(/cubeone-cursor:([a-f0-9]+)/gi)) found.add(match[1].toLowerCase())
+    return found
+  }
+  const directoryOf = async (sessionID) => {
+    if (!sessionID) return undefined
+    try {
+      const info = await ctx.session.get?.({ sessionID })
+      const directory = info?.location?.directory ?? info?.directory
+      if (typeof directory === "string" && path.isAbsolute(directory)) return path.resolve(directory)
+    } catch {
+      // Never fall back to another project's plugin location.
+    }
+    return undefined
+  }
+  const rulesOf = (directory) => {
+    if (!directory) return []
+    const files = cursorFiles(directory)
+    const stamp = JSON.stringify(files)
+    const previous = projects.get(directory)
+    if (previous?.stamp === stamp) return previous.rules
+    const base = path.join(directory, ".cursor", "rules")
+    const rules = files.flatMap(([file]) => {
+      try {
+        const rule = cursorRule(base, file)
+        return rule ? [rule] : []
+      } catch {
+        return []
+      }
+    })
+    projects.set(directory, { stamp, rules })
+    return rules
+  }
+  const matching = async (input, files) => {
+    if (!files.length) return []
+    const directory = await directoryOf(input.sessionID)
+    const rules = rulesOf(directory).filter((rule) => !rule.alwaysApply && rule.patterns.length)
+    if (!rules.length || typeof matcher !== "function") return []
+    let root
+    try {
+      root = realpathSync(directory)
+    } catch {
+      return []
+    }
+    const relative = files.flatMap((file) => {
+      try {
+        const resolved = path.resolve(directory, file)
+        const name = inside(directory, resolved)
+        return name && inside(root, realPathForWrite(resolved)) ? [name] : []
+      } catch {
+        return []
+      }
+    })
+    if (!relative.length) return []
+    let hits
+    try {
+      hits = await matcher(rules, relative, "", directory)
+    } catch {
+      hits = null
+    }
+    if (!Array.isArray(hits)) return rules
+    const matched = new Set(hits.map((hit) => hit?.rule?.version).filter(Boolean))
+    return rules.filter((rule) => matched.has(rule.version))
+  }
+  const block = (rule) => `--- cubeone-cursor:${rule.id} | Cursor rule ${rule.name} ---\n${rule.body}\n--- End Cursor rule ${rule.name} ---`
+  return {
+    directoryOf,
+    listInDirectory: (directory) => rulesOf(directory)
+      .map(({ name, alwaysApply }) => ({ name, alwaysApply })),
+    list: async ({ sessionID }) => rulesOf(await directoryOf(sessionID))
+      .map(({ name, alwaysApply }) => ({ name, alwaysApply })),
+    matching,
+    contextText: async (input) => {
+      stateOf(input.sessionID).visible = visible(input.messages)
+      return rulesOf(await directoryOf(input.sessionID)).filter((rule) => rule.alwaysApply).map(block).join("\n\n")
+    },
+    before: (input, hits) => {
+      const missing = hits.filter((rule) => !stateOf(input.sessionID).visible.has(rule.id))
+      if (!missing.length) return
+      throw new Error(`Read the matching Cursor rules and retry.\n\n${missing.map(block).join("\n\n")}`)
+    },
+    after: (input, hits) => {
+      if (!hits.length) return
+      input.result = withAppended(input.result, hits.map(block).join("\n\n"))
+    },
+    dispose: () => {
+      if (ownMatcher) ignore(() => ownMatcher.dispose?.())
+    },
+  }
+}
+
 /** The local rule folders and the disabled file: used whenever `router` is missing or false. */
-async function setupLegacy(ctx) {
+async function setupLegacy(ctx, cursor) {
   const dirs = Array.isArray(ctx.options?.dirs) ? ctx.options.dirs.filter((dir) => typeof dir === "string") : []
   const gate = ctx.options?.gate !== false
   const rulesOptional = typeof ctx.options?.rulesOptional === "string" ? ctx.options.rulesOptional : undefined
@@ -202,7 +454,7 @@ async function setupLegacy(ctx) {
   }
   const known = (state, id) => state.visible.has(id) || state.shown.has(id)
 
-  await ctx.session.hook("context", (input) => {
+  await ctx.session.hook("context", async (input) => {
     const state = stateOf(input.sessionID)
     state.visible = visibleRules(input.messages)
     state.shown.clear()
@@ -221,20 +473,22 @@ async function setupLegacy(ctx) {
     if (active.length) parts.push(active.map((rule) => rule.body).join("\n\n"))
     if (due.length) parts.push(due.map((hit) => fullBlock(hit.rule, hit.files)).join("\n\n"))
     if (parts.length) input.system = [...(input.system ?? []), { type: "text", text: parts.join("\n\n") }]
+    const cursorText = await cursor.contextText(input)
+    if (cursorText) input.system = [...(input.system ?? []), { type: "text", text: cursorText }]
   })
 
   // A first change to a file whose rule the model has not seen yet does not run. The error carries the rule, so
   // the retry is made with it in view.
   await ctx.tool.hook("execute.before", async (input) => {
-    if (!gate || !WRITING_TOOLS.has(input.tool)) return
-    const active = currentRules()
-    if (!active.length) return
-    const state = stateOf(input.sessionID)
+    if (!WRITING_TOOLS.has(input.tool)) return
     const { files, written } = touched(input.tool, input.input)
+    const active = gate ? currentRules() : []
+    if (!active.length) return cursor.before(input, await cursor.matching(input, files))
+    const state = stateOf(input.sessionID)
     const hits = applicable(active, files, written, await directoryOf(input.sessionID, state))
     note(state, hits)
     const missing = hits.filter((hit) => !known(state, hit.rule.id))
-    if (!missing.length) return
+    if (!missing.length) return cursor.before(input, await cursor.matching(input, files))
     for (const hit of missing) state.shown.add(hit.rule.id)
     throw new Error(
       [
@@ -248,12 +502,13 @@ async function setupLegacy(ctx) {
 
   await ctx.tool.hook("execute.after", async (input) => {
     if (input.status !== "completed" || !FILE_TOOLS.has(input.tool)) return
+    const { files, written } = touched(input.tool, input.input)
+    const text = input.tool === "read" ? resultText(input.result) : written
+    cursor.after(input, await cursor.matching(input, files))
     const active = currentRules()
     if (!active.length) return
     try {
       const state = stateOf(input.sessionID)
-      const { files, written } = touched(input.tool, input.input)
-      const text = input.tool === "read" ? resultText(input.result) : written
       const hits = applicable(active, files, text, await directoryOf(input.sessionID, state))
       note(state, hits)
       if (!hits.length) return
@@ -443,7 +698,7 @@ function routerRule(item) {
  * after the `context` hook has put the current version of every such rule into the prompt. Without a usable
  * snapshot, identity or matcher every hook fails closed with the same sanitized message.
  */
-async function setupRouter(ctx, deps) {
+async function setupRouter(ctx, deps, cursor) {
   const warn = deps.warn ?? createWarn()
   const router = record(deps.router) ? deps.router : {}
   // The same key lookup as the router plugin: variable, registry, key file.
@@ -684,9 +939,10 @@ async function setupRouter(ctx, deps) {
       if (current.stale) warn(STALE_WARNING)
       const planned = sessions.get(sessionID)
       const { included, dropped } = planContext(planned, current)
+      const cursorText = kind === "context" ? await cursor.contextText(input) : ""
       const { scope } = await identify()
       if (scope !== current.scope || sessions.get(sessionID) !== planned) throw unavailable()
-      const text = systemText(current, included)
+      const text = [systemText(current, included), cursorText].filter(Boolean).join("\n\n")
       input.system = [...(input.system ?? []), ...(text ? [{ type: "text", text }] : [])]
       if (kind !== "context") return
       const state = stateOf(sessionID)
@@ -707,6 +963,7 @@ async function setupRouter(ctx, deps) {
     const current = await load()
     const { files, written } = touched(input.tool, input.input)
     const hits = await matchRules(current, files, written, await directoryOf(input.sessionID))
+    const cursorHits = await cursor.matching(input, files)
     await settle(current)
     const state = stateOf(input.sessionID)
     const missing = new Map()
@@ -721,7 +978,7 @@ async function setupRouter(ctx, deps) {
     }
     for (const hit of hits) remember(state, hit.rule)
     for (const hit of missing.values()) remember(state, hit.rule)
-    if (!missing.size) return
+    if (!missing.size) return cursor.before(input, cursorHits)
     throw new Error(
       [
         "Dieser Schritt wurde nicht ausgeführt, weil für die Datei eine Vorgabe gilt, die noch nicht im Kontext stand.",
@@ -738,8 +995,9 @@ async function setupRouter(ctx, deps) {
     const { files, written } = touched(input.tool, input.input)
     const text = input.tool === "read" ? resultText(input.result) : written
     const hits = await matchRules(current, files, text, await directoryOf(input.sessionID))
+    const cursorHits = await cursor.matching(input, files)
     await settle(current)
-    if (!hits.length) return
+    if (!hits.length) return cursor.after(input, cursorHits)
     const state = stateOf(input.sessionID)
     const blocks = hits.map((hit) =>
       state.injected.get(hit.rule.id) === hit.rule.version
@@ -748,6 +1006,7 @@ async function setupRouter(ctx, deps) {
     )
     for (const hit of hits) remember(state, hit.rule)
     input.result = withAppended(input.result, blocks.join("\n\n"))
+    cursor.after(input, cursorHits)
   })
 
   const handlers = createRouterRulesRpc({
@@ -797,8 +1056,21 @@ export function createPlugin(deps = {}) {
       const curated = curatedModels(ctx.options?.models)
       if (Object.keys(curated).length) await ctx.model.transform((draft) => disableUncurated(draft, curated))
       const router = ctx.options?.router
-      if (router !== undefined && router !== false) return setupRouter(ctx, deps)
-      return setupLegacy(ctx)
+      const cursor = createCursorRules(ctx, deps)
+      await setupCursorCommands(ctx, cursor)
+      let registration
+      try {
+        registration = await ctx.rpc?.register?.(CursorRulesRpc, { list: cursor.list })
+      } catch {
+        // Cursor hooks remain active when the read-only pill is unavailable.
+      }
+      const cleanup = router !== undefined && router !== false
+        ? await setupRouter(ctx, deps, cursor) : await setupLegacy(ctx, cursor)
+      return () => {
+        cleanup?.()
+        cursor.dispose?.()
+        ignore(() => registration?.dispose?.())
+      }
     },
   }
 }

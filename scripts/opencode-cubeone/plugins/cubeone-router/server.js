@@ -119,7 +119,7 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
         }
       }, { providerID: PROVIDER });
       await ctx.session.hook('retry', (event) => {
-        if (event.model?.providerID === PROVIDER && [422, 503].includes(event.error.status)) {
+        if (event.model?.providerID === PROVIDER && event.error.status === 503) {
           event.decision = { retry: false };
         }
       }, { providerID: PROVIDER });

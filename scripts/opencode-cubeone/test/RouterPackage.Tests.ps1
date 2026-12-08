@@ -31,6 +31,25 @@ try {
     }
     [System.IO.File]::WriteAllText((Join-Path $router 'test\not-shipped.js'), 'test only')
 
+    $linuxHelperPath = Join-Path $temp 'cursor-rule-helper'
+    $elf = New-Object byte[] 20
+    $elf[0] = 127; $elf[1] = 69; $elf[2] = 76; $elf[3] = 70
+    $elf[4] = 2; $elf[5] = 1; $elf[18] = 62
+    [System.IO.File]::WriteAllBytes($linuxHelperPath, $elf)
+    # Stub the native build boundary; this packaging regression never compiles code.
+    function cargo {
+        $arguments = @($args)
+        $build = $arguments[$arguments.IndexOf('--target-dir') + 1]
+        $release = Join-Path $build 'release'
+        if ($arguments -contains '--target') {
+            $release = Join-Path $build ($arguments[$arguments.IndexOf('--target') + 1] + '\release')
+        }
+        New-Item -ItemType Directory -Path $release -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $release 'cursor-rule-helper.exe'), 'fixture Windows helper')
+        $global:LASTEXITCODE = 0
+    }
+    function link.exe { }
+
     # Intercept the archive operation and hash: the actual builder stages its files, but writes no ZIP.
     function Compress-Archive {
         param([string]$Path, [string]$DestinationPath)
@@ -46,13 +65,13 @@ try {
         $path = Join-Path $router $file
         Remove-Item -LiteralPath $path
         $failure = ''
-        try { & (Join-Path $fixture 'Build-OpenCodeCubeOne.ps1') -Version 'fixture' } catch { $failure = $_.Exception.Message }
+        try { & (Join-Path $fixture 'Build-OpenCodeCubeOne.ps1') -Version 'fixture' -LinuxHelperPath $linuxHelperPath } catch { $failure = $_.Exception.Message }
         if (-not $failure.Contains('Router plugin is incomplete, missing')) { throw "Builder accepted missing $file" }
         if (Test-Path -LiteralPath $capture) { throw "Builder staged an incomplete router: $file" }
         [System.IO.File]::WriteAllText($path, "fixture $file")
     }
     Write-Output 'PASS builder rejects each missing router runtime file before packaging'
-    & (Join-Path $fixture 'Build-OpenCodeCubeOne.ps1') -Version 'fixture'
+    & (Join-Path $fixture 'Build-OpenCodeCubeOne.ps1') -Version 'fixture' -LinuxHelperPath $linuxHelperPath
 
     # Every original archive entry must survive unchanged, apart from the two deliberately updated installers.
     $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
@@ -88,7 +107,7 @@ try {
             $expected++
         }
         $count = @(Get-ChildItem -LiteralPath $capture -Recurse -File -Force).Count
-        if ($count -ne ($expected + $routerFiles.Count)) { throw "Unexpected staged file count: $count" }
+        if ($count -ne ($expected + $routerFiles.Count + 2)) { throw "Unexpected staged file count: $count" }
     } finally {
         $zip.Dispose()
     }
