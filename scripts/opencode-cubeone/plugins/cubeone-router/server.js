@@ -91,12 +91,32 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
           throw new Error('Session unavailable');
         }
       };
+      const seenBusy = new Map();
+      const inFlightBusy = new Map();
+      const readSession = async (sessionID) => {
+        if (typeof ctx.session?.get !== 'function') return undefined;
+        try {
+          return await ctx.session.get({ sessionID });
+        } catch {
+          return undefined;
+        }
+      };
       await ctx.session.hook('http.request', async (event) => {
         if (event.model?.providerID !== PROVIDER) return;
         if (!MODELS.has(event.model.id)) throw new Error('Router operation unavailable');
         validateSessionID(event.sessionID);
+        let newTurn = false;
+        if (event.kind === 'primary' && event.request instanceof Request
+          && !event.request.headers.has('x-opencode-parent-session-id')) {
+          const session = await readSession(event.sessionID);
+          const busy = session?.time?.busy;
+          if (typeof busy === 'number' && !session?.parentID) {
+            inFlightBusy.set(event.sessionID, busy);
+            newTurn = seenBusy.get(event.sessionID) !== busy;
+          }
+        }
         try {
-          event.request = await router.prepare(event.sessionID, event.request, event.kind);
+          event.request = await router.prepare(event.sessionID, event.request, event.kind, { newTurn });
         } catch (error) {
           throw error?.expose === true ? error : new Error('Router operation unavailable');
         }
@@ -111,6 +131,13 @@ export function createPlugin({ fetch = globalThis.fetch, token = resolveRouterKe
           const raw = event.response;
           event.response = router.wrap(event.sessionID, raw, () => {});
           if (raw.status === 200) {
+            if (event.kind === 'primary') {
+              const busy = inFlightBusy.get(event.sessionID);
+              if (typeof busy === 'number') {
+                seenBusy.set(event.sessionID, busy);
+                inFlightBusy.delete(event.sessionID);
+              }
+            }
             await publishUsedModel(event.sessionID, raw.headers.get(MODEL_USED_HEADER));
             await applyContextLimit(event.model.id, raw.headers.get(CONTEXT_LIMIT_HEADER));
           }

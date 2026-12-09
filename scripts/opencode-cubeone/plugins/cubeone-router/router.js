@@ -16,6 +16,7 @@ export const MODELS = new Set(['cubeone/auto-eu', ...['architect', 'developer', 
 const REASONING_EFFORT = 'low';
 export const CONTEXT_LIMIT_HEADER = 'x-cubeone-context-limit';
 export const CONTEXT_LIMIT_DEFAULT = 200000;
+const NEW_TURN_HEADER = 'x-cubeone-new-turn';
 
 /**
  * Turn the router context window header into a safe limit.
@@ -241,7 +242,7 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
     return { authorization: `Bearer ${secret}`, 'x-cubeone-subject': principal };
   };
 
-  async function prepare(id, request, kind = 'primary') {
+  async function prepare(id, request, kind = 'primary', options = {}) {
     const name = conversation(id, kind);
     if (!(request instanceof Request) || request.url !== chatURL || request.method !== 'POST') fail();
     let input;
@@ -294,6 +295,11 @@ export function createRouter({ baseURL, fetch, token, subject, streamIdleTimeout
     headers.set('authorization', auth.authorization);
     headers.set('x-cubeone-subject', auth['x-cubeone-subject']);
     headers.set('x-cubeone-conversation', name);
+    if (kind === 'primary' && options.newTurn === true) {
+      headers.set(NEW_TURN_HEADER, 'true');
+    } else {
+      headers.delete(NEW_TURN_HEADER);
+    }
     headers.delete('content-length');
     return new Request(request.url, { method: 'POST', headers, body: JSON.stringify(output),
       signal: request.signal, redirect: 'error' });
