@@ -1,12 +1,12 @@
 {
-    "version": "2.5.0",
+    "version": "2.5.1",
     "description": "OpenCode Desktop application and CLI",
     "homepage": "https://opencode.ai",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://opencode.ai/files/bin/2.5.0/opencode-desktop-win-x64.exe#/dl.7z",
-            "hash": "71892e4272629e03dad663fa2ef412d57a672e94b357e9f2b685785c6e2af850"
+            "url": "https://opencode.ai/files/bin/2.5.1/opencode-desktop-win-x64.exe#/dl.7z",
+            "hash": "439babeeb4c62cb9e468f96281835ceea975d2d6f99c13f3337f72197b90ce45"
         }
     },
     "installer": {
