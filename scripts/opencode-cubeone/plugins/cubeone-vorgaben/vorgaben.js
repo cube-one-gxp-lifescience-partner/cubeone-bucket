@@ -51,6 +51,140 @@ export function parseRule(id, source) {
   return rule.body && (rule.matchers.length || rule.content) ? rule : undefined
 }
 
+const GLOB_EXPANSION_LIMIT = 64
+
+/** Expands `{a,b}` choices (nested allowed) into plain globs; unbounded expansions are refused. */
+export function expandGlob(glob) {
+  const open = glob.indexOf("{")
+  if (open === -1) return [glob]
+  let depth = 0
+  let close = -1
+  for (let index = open; index < glob.length; index++) {
+    if (glob[index] === "{") depth++
+    else if (glob[index] === "}") {
+      depth--
+      if (!depth) {
+        close = index
+        break
+      }
+    }
+  }
+  if (close === -1) throw new Error("unmatched brace in glob")
+  const inner = glob.slice(open + 1, close)
+  const parts = []
+  let start = 0
+  let level = 0
+  for (let index = 0; index < inner.length; index++) {
+    if (inner[index] === "{") level++
+    else if (inner[index] === "}") level--
+    else if (inner[index] === "," && !level) {
+      parts.push(inner.slice(start, index))
+      start = index + 1
+    }
+  }
+  parts.push(inner.slice(start))
+  const prefix = glob.slice(0, open)
+  const suffix = glob.slice(close + 1)
+  const out = []
+  for (const part of parts) {
+    for (const expanded of expandGlob(`${prefix}${part}${suffix}`)) {
+      if (out.length >= GLOB_EXPANSION_LIMIT) throw new Error("glob expansion limit exceeded")
+      out.push(expanded)
+    }
+  }
+  return out
+}
+
+/** Tokenizes one plain glob (no braces): literal runs, `*` (one folder segment), `**` and `**` with a trailing slash. */
+function tokenizeGlob(glob) {
+  const tokens = []
+  let literal = ""
+  const flush = () => {
+    if (literal) {
+      tokens.push({ text: literal.toLowerCase() })
+      literal = ""
+    }
+  }
+  for (let index = 0; index < glob.length; index++) {
+    const char = glob[index]
+    if (char === "*" && glob[index + 1] === "*") {
+      flush()
+      if (glob[index + 2] === "/") {
+        tokens.push({ globstarSlash: true })
+        index += 2
+      } else {
+        tokens.push({ cross: true })
+        index += 1
+      }
+    } else if (char === "*") {
+      flush()
+      tokens.push({ star: true })
+    } else if (char === "?") {
+      flush()
+      tokens.push({ any: true })
+    } else literal += char
+  }
+  flush()
+  return tokens
+}
+
+/** Compiles a glob into one token list per `{a,b}` expansion; unbounded expansions are refused. */
+export function compileGlob(glob) {
+  return expandGlob(glob).map(tokenizeGlob)
+}
+
+/**
+ * Dynamic-programming glob match: every token transition is a linear scan, so there is no
+ * backtracking blowup and no ReDoS-style pathological case on the main thread.
+ * `**` crosses folders, `*` and `?` stay inside one, `{a,b}` is a choice. Case-insensitive.
+ */
+export function matchGlobTokens(tokens, candidate) {
+  const text = candidate.toLowerCase()
+  const length = text.length
+  // End of the slash-free segment starting at each position: lets a segment star scan in O(n).
+  const segmentEnd = new Array(length + 1)
+  segmentEnd[length] = length
+  for (let position = length - 1; position >= 0; position--) {
+    segmentEnd[position] = text[position] === "/" ? position : segmentEnd[position + 1]
+  }
+  let row = new Array(length + 1).fill(false)
+  row[0] = true
+  for (const token of tokens) {
+    const next = new Array(length + 1).fill(false)
+    if (token.text !== undefined) {
+      const size = token.text.length
+      for (let start = 0; start + size <= length; start++) {
+        if (row[start] && text.startsWith(token.text, start)) next[start + size] = true
+      }
+    } else if (token.any) {
+      for (let start = 0; start < length; start++) if (row[start] && text[start] !== "/") next[start + 1] = true
+    } else if (token.star) {
+      // A star reaches from the best (largest) matched position so far up to its segment end.
+      let best = -1
+      for (let position = 0; position <= length; position++) {
+        if (row[position]) best = position
+        if (best !== -1 && position <= segmentEnd[best]) next[position] = true
+      }
+    } else if (token.cross) {
+      let seen = false
+      for (let position = 0; position <= length; position++) {
+        if (row[position]) seen = true
+        if (seen) next[position] = true
+      }
+    } else if (token.globstarSlash) {
+      // `**/` matches nothing or any prefix that ends with a slash.
+      let seen = false
+      for (let position = 0; position <= length; position++) {
+        if (row[position]) next[position] = true
+        if (position > 0 && text[position - 1] === "/" && seen) next[position] = true
+        if (row[position]) seen = true
+      }
+    }
+    row = next
+  }
+  return row[length]
+}
+
 /** `**` crosses folders, `*` and `?` stay inside one, `{a,b}` is a choice. Case-insensitive. */
 export function globToRegExp(glob) {
   let out = ""
@@ -87,10 +221,18 @@ export function projectPath(file, directory) {
 
 /** A pattern applies to the file or to one of its folders, so `**\/*auth*` covers `src/auth/callback.ts`. */
 export function matchesPath(rule, relative) {
+  const patterns = Array.isArray(rule.patterns) ? rule.patterns : []
+  let testers
+  try {
+    testers = patterns.flatMap((glob) => compileGlob(String(glob)))
+  } catch {
+    // A glob that cannot be evaluated safely matches nothing; no match is invented.
+    return false
+  }
   const parts = relative.split("/").filter(Boolean)
   for (let end = parts.length; end > 0; end--) {
     const candidate = parts.slice(0, end).join("/")
-    if (rule.matchers.some((matcher) => matcher.test(candidate))) return true
+    if (testers.some((tokens) => matchGlobTokens(tokens, candidate))) return true
   }
   return false
 }

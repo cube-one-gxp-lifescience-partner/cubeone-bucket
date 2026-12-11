@@ -112,8 +112,88 @@ test("server titles are displayed unchanged and sorted without parsing rule bodi
     await flush()
     const rows = ui.show(current).rows
     assert.deepEqual(rows.map((row) => row.label), ["Design", "OIDC", "Paketinstallation"])
-    assert.deepEqual(peer.calls[0].input, {})
+    assert.deepEqual(peer.calls[0].input, { globs: true })
     assert.deepEqual(peer.calls[0].call.location, { directory: "/project" })
+  } finally { ui.cleanup() }
+})
+
+test("an old server that rejects the globs request still fills the pill from the plain list", async () => {
+  const gui = loadGui()
+  const calls = []
+  const peer = {
+    connected: true,
+    compatible: true,
+    client: {
+      shell: { create: () => { throw new Error("Shell must not be used") } },
+      rpc(contract) {
+        assert.equal(contract, gui.RulesRpc)
+        return {
+          list: async (input) => {
+            calls.push(input)
+            if (input.globs === true) throw new Error("rpc.invalid_input")
+            return { rules, disabled: [] }
+          },
+          setDisabled: async () => { throw new Error("not used here") },
+        }
+      },
+    },
+  }
+  const ui = setup(gui, { sidecar: peer })
+  const current = session("sidecar")
+  try {
+    ui.show(current); await flush()
+    const view = ui.show(current)
+    assert.deepEqual(view.rows.map((row) => row.id), ["design", "oidc", "paket"])
+    assert.equal(view.rows.find((row) => row.id === "oidc").detail, "tier.mandatory")
+    assert.deepEqual(calls, [{ globs: true }, {}])
+  } finally { ui.cleanup() }
+})
+
+test("a switch keeps the shown globs even though the setDisabled reply has the legacy shape", async () => {
+  const gui = loadGui()
+  const globRules = [
+    { name: "javascript", title: "JavaScript", optional: false, globs: ["**/*.js"] },
+    { name: "design", title: "Design", optional: true, globs: ["docs/**"] },
+  ]
+  const peer = server(gui, globRules)
+  const ui = setup(gui, { sidecar: peer })
+  const current = session("sidecar")
+  try {
+    ui.show(current); await flush()
+    ui.show(current).rows.find((row) => row.id === "design").run(); await flush()
+    let view = ui.show(current)
+    assert.equal(view.rows.find((row) => row.id === "design").detail, "tier.optional.off · docs/**")
+    assert.equal(view.rows.find((row) => row.id === "javascript").detail, "tier.mandatory · **/*.js")
+    // The next refresh asks for globs again and the server value wins over the carried-over copy.
+    ui.show(current).rows.find((row) => row.id === "design").run(); await flush()
+    view = ui.show(current)
+    assert.equal(view.rows.find((row) => row.id === "design").detail, "tier.optional.on · docs/**")
+  } finally { ui.cleanup() }
+})
+
+test("the pill shows each rule's globs next to its tier and stays readable without them", async () => {
+  const gui = loadGui()
+  const globRules = [
+    { name: "javascript", title: "JavaScript", optional: false, globs: ["**/*.js"] },
+    { name: "optional_one", title: "Optional", optional: true, globs: ["**/*.md", "docs/**"] },
+    { name: "no_globs", title: "No Globs", optional: false },
+    { name: "empty_globs", title: "Empty Globs", optional: true, globs: [] },
+    { name: "many_globs", title: "Many", optional: false, globs: [`${"g".repeat(80)}.a`, `${"h".repeat(80)}.b`] },
+  ]
+  const peer = server(gui, globRules)
+  const ui = setup(gui, { sidecar: peer })
+  const current = session("sidecar")
+  try {
+    ui.show(current); await flush()
+    const rows = ui.show(current).rows
+    assert.equal(rows.find((row) => row.id === "javascript").detail, "tier.mandatory · **/*.js")
+    assert.equal(rows.find((row) => row.id === "optional_one").detail, "tier.optional.on · **/*.md, docs/**")
+    assert.equal(rows.find((row) => row.id === "no_globs").detail, "tier.mandatory")
+    assert.equal(rows.find((row) => row.id === "empty_globs").detail, "tier.optional.on")
+    const many = rows.find((row) => row.id === "many_globs").detail
+    assert.ok(many.startsWith("tier.mandatory · "))
+    assert.ok(many.length <= "tier.mandatory · ".length + 161)
+    assert.ok(many.endsWith("…"))
   } finally { ui.cleanup() }
 })
 
@@ -187,7 +267,8 @@ test("remote sessions use RPC, never a shell, and invalid API names cannot be sw
   try {
     badUi.show(current); await flush()
     assert.equal(badUi.show(current).rows[0].id, "failed")
-    assert.equal(invalid.calls.length, 1)
+    // Both the globs request and its legacy fallback were rejected by the server.
+    assert.equal(invalid.calls.length, 2)
   } finally { badUi.cleanup() }
 })
 

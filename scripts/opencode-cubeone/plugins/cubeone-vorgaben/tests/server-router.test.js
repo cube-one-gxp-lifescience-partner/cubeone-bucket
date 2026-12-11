@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import Module, { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
@@ -10,7 +10,8 @@ import { createPlugin, createRouterRulesRpc, RulesRpc } from "../server.js"
 import { applicable, globToRegExp } from "../vorgaben.js"
 import { createBoundedMatcher } from "../bounded-match.js"
 
-// Test-only matcher: production matching must run outside the main thread.
+// Test-only matcher: content regular expressions are checked like the production child process;
+// glob path matching runs in process with the bounded matcher in production.
 const match = (rules, files, text, directory) => {
   const prepared = rules.map((item) => ({
     ...item, matchers: item.patterns.map(globToRegExp),
@@ -258,7 +259,7 @@ test("router path hits survive a revision to a content filter with the productio
   }
 })
 
-test("a matcher timeout conservatively gates all conditional rules", async () => {
+test("a matcher timeout blocks neither the file action nor the context and invents no matches", async () => {
   const child = new EventEmitter()
   child.stdin = new PassThrough()
   child.stdout = new PassThrough()
@@ -274,18 +275,165 @@ test("a matcher timeout conservatively gates all conditional rules", async () =>
   const h = await harness({ rules: [
     rule("path", { paths: ["**/*.py"], body: "Path rule" }),
     rule("content", { content: "needle", body: "Content rule" }),
+    rule("always", { body: "Always rule" }),
   ], status: "ready" }, { matchRouterRules: matcher })
   try {
-    await assert.rejects(h.hooks["execute.before"](write("s1", "unmatched.txt", "replacement")), (error) => {
-      assert.match(error.message, /Path rule/)
-      assert.match(error.message, /Content rule/)
-      return true
-    })
+    // The technical matching failure must not block the step: it proceeds without rule hits.
+    await h.hooks["execute.before"](write("s1", "unmatched.txt", "replacement"))
+    assert.ok(h.warnings.includes("match"))
+    const context = event()
+    await h.hooks.context(context)
+    // Always rules keep working while matching is broken, and no conditional match is invented.
+    assert.match(text(context), /Always rule/)
+    assert.doesNotMatch(text(context), /Path rule|Content rule/)
     await closed
     assert.deepEqual(signals, ["SIGKILL"])
   } finally {
     h.cleanup()
   }
+})
+
+test("a failed subagent directory lookup blocks neither file actions nor the context and resolves later", async () => {
+  let fail = true
+  let lookups = 0
+  const h = await harness({ rules: [
+    rule("path", { paths: ["src/*.py"], body: "Path rule" }),
+    rule("always", { body: "Always rule" }),
+  ], status: "ready" })
+  // The plugin location stays set on purpose: it must never substitute a failed session lookup.
+  assert.equal(h.ctx.location.directory, process.cwd())
+  h.ctx.session.get = async () => {
+    lookups += 1
+    if (fail) throw new Error("Subagent session not found")
+    return { location: { directory: process.cwd() } }
+  }
+  // While unresolved, the write and the read run; no rule is invented, the warning is honest.
+  await h.hooks["execute.before"](write("child", "src/a.py", "text"))
+  const read = { tool: "read", sessionID: "child", status: "completed",
+    input: { path: "src/a.py" }, result: { content: "text" } }
+  await h.hooks["execute.after"](read)
+  assert.equal(read.result.content, "text")
+  assert.ok(h.warnings.includes("directory"))
+  const unresolved = event("child")
+  await h.hooks.context(unresolved)
+  assert.match(text(unresolved), /Always rule/)
+  assert.doesNotMatch(text(unresolved), /Path rule/)
+  // After the lookup succeeds the directory is resolved: the scoped rule now gates the edit.
+  fail = false
+  await assert.rejects(h.hooks["execute.before"](write("child", "src/a.py", "text")), /Path rule/)
+  assert.ok(lookups >= 2)
+  await h.hooks.context(event("child"))
+  await h.hooks["execute.before"](write("child", "src/a.py", "text"))
+  h.cleanup()
+})
+
+test("a transient session lookup failure inside one hook is retried without blocking the next step", async () => {
+  let failures = 1
+  let lookups = 0
+  const h = await harness({ rules: [rule("path", { paths: ["src/*.py"], body: "Path rule" })], status: "ready" })
+  h.ctx.session.get = async () => {
+    lookups += 1
+    if (failures > 0) {
+      failures -= 1
+      throw new Error("Subagent session not found yet")
+    }
+    return { location: { directory: process.cwd() } }
+  }
+  // The first write is gated by the rule, not by the transient lookup failure.
+  await assert.rejects(h.hooks["execute.before"](write("child", "src/a.py", "text")), /Path rule/)
+  assert.ok(lookups >= 2)
+  await h.hooks.context(event("child"))
+  await h.hooks["execute.before"](write("child", "src/a.py", "text"))
+  h.cleanup()
+})
+
+test("a child session in another project matches its own cursor rules, not the plugin location's", async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "router-projects-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (name, globs, body) => {
+    const file = path.join(root, name, ".cursor", "rules", "scoped.mdc")
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, `---\nglobs:\n  - "${globs}"\n---\n${body}\n`)
+  }
+  put("project-a", "**/*.ts", "Project A rule")
+  put("project-b", "**/*.js", "Project B rule")
+  const h = await harness({ rules: [], status: "ready" })
+  h.ctx.location = { directory: path.join(root, "project-a") }
+  h.ctx.session.get = async ({ sessionID }) => ({
+    location: { directory: path.join(root, sessionID === "child" ? "project-b" : "project-a") },
+  })
+  // The child runs in project B: its own cursor rule gates, never the plugin location's rule.
+  await assert.rejects(
+    h.hooks["execute.before"]({ tool: "write", sessionID: "child", input: { path: "src/new.js" } }),
+    (error) => /Project B rule/.test(error.message) && !/Project A rule/.test(error.message),
+  )
+  await assert.rejects(
+    h.hooks["execute.before"]({ tool: "write", sessionID: "root", input: { path: "src/new.ts" } }),
+    (error) => /Project A rule/.test(error.message) && !/Project B rule/.test(error.message),
+  )
+  h.cleanup()
+})
+
+test("legacy mode blocks file access until the session's own directory resolves and never uses the plugin location", async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "legacy-projects-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const rulesDir = path.join(root, "rules")
+  mkdirSync(rulesDir, { recursive: true })
+  writeFileSync(path.join(rulesDir, "p.md"), '---\ntitel: "Pfad"\npfade:\n  - "src/*.py"\n---\nPfadregel\n')
+  const projectA = path.join(root, "project-a")
+  mkdirSync(projectA, { recursive: true })
+  const pluginLocation = path.join(root, "plugin-location")
+  mkdirSync(pluginLocation, { recursive: true })
+  const hooks = {}
+  const hook = async (name, fn) => { hooks[name] = fn }
+  const plugin = createPlugin()
+  const cleanup = await plugin.setup({
+    options: { dirs: [rulesDir], gate: true },
+    location: { directory: pluginLocation },
+    session: {
+      get: async ({ sessionID }) => {
+        if (sessionID === "lost") throw new Error("Subagent session not found")
+        return { location: { directory: projectA } }
+      },
+      hook,
+    },
+    tool: { hook },
+    rpc: { register: async () => ({ dispose: async () => {} }) },
+  })
+  t.after(cleanup)
+  // The scoped rule gates a project-relative write.
+  await assert.rejects(hooks["execute.before"](write("s1", "src/a.py", "text")), /Pfadregel/)
+  await hooks.context(event("s1"))
+  await hooks["execute.before"](write("s1", "src/a.py", "text"))
+  // A file outside the session's project must not be matched via the plugin location.
+  await hooks["execute.before"](write("s1", path.join(pluginLocation, "src", "b.py"), "text"))
+  // An unresolved directory blocks neither writes nor reads; no rule is invented.
+  await hooks["execute.before"](write("lost", "src/a.py", "text"))
+  const lost = { tool: "read", sessionID: "lost", status: "completed",
+    input: { path: "src/a.py" }, result: { content: "text" } }
+  await hooks["execute.after"](lost)
+  assert.equal(lost.result.content, "text")
+})
+
+test("child subagent sessions get always rules and their own gate state", async () => {
+  const h = await harness({ rules: [
+    rule("always", { body: "Always rule" }),
+    rule("path", { paths: ["**/*.py"], body: "Path rule" }),
+  ], status: "ready" })
+  // Parent: gate first blocks the write, then the context hook injects the rule and it passes.
+  await h.hooks.context(event("parent"))
+  await assert.rejects(h.hooks["execute.before"](write("parent", "a.py", "text")), /cubeone-vorgabe:path/)
+  await h.hooks.context(event("parent"))
+  await h.hooks["execute.before"](write("parent", "a.py", "text"))
+  // A child starts with its own state: always rules are present, the conditional gate starts closed.
+  const child = event("developer-child")
+  await h.hooks.context(child)
+  assert.match(text(child), /Always rule/)
+  assert.doesNotMatch(text(child), /cubeone-vorgabe:path/)
+  await assert.rejects(h.hooks["execute.before"](write("developer-child", "a.py", "text")), /cubeone-vorgabe:path/)
+  await h.hooks.context(event("developer-child"))
+  await h.hooks["execute.before"](write("developer-child", "a.py", "text"))
+  h.cleanup()
 })
 
 test("router content hits survive disabling, removal and a temporary unavailable snapshot", async () => {
@@ -511,7 +659,8 @@ test("each setup creates and disposes its own injected matcher", async () => {
     createRouterSource: async () => ({ getSnapshot: () => ({ rules: [], status: "ready" }),
       refresh: async () => {}, dispose: () => {} }) })
   const ctx = { options: { router: true }, rpc: rpcStub, storage: { get: async () => undefined },
-    session: { hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } }
+    session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } }
   const first = await plugin.setup(ctx)
   const second = await plugin.setup(ctx)
   assert.equal(created, 2)
@@ -527,7 +676,7 @@ test("cleanup prevents delayed startup credentials from creating a source", asyn
   const plugin = createPlugin({ matchRouterRules: match, credentials: () => credentials,
     createRouterSource: async () => { created += 1 } })
   const cleanup = await plugin.setup({ options: { router: true }, rpc: rpcStub,
-    session: { hook: async () => {} }, tool: { hook: async () => {} } })
+    session: { get: async () => ({ location: { directory: process.cwd() } }), hook: async () => {} }, tool: { hook: async () => {} } })
   await new Promise((resolve) => setImmediate(resolve))
   cleanup()
   resolveCredentials({ token: "test-token", subject: "synthetic_principal_123456789" })
@@ -550,16 +699,18 @@ test("router hooks remain active when RPC is unavailable", async () => {
   cleanup()
 })
 
-test("matcher process spawn failure conservatively gates every conditional rule", async () => {
+test("matcher process spawn failure blocks neither the step nor the context and invents no matches", async () => {
   const h = await harness({ rules, status: "ready" }, {
     matchRouterRules: createBoundedMatcher(() => { throw new Error("sensitive spawn error") }),
   })
   await h.hooks.context(event())
-  await assert.rejects(h.hooks["execute.before"](write("s1", "unmatched.txt")), (error) => {
-    assert.match(error.message, /cubeone-vorgabe:path/)
-    assert.doesNotMatch(error.message, /sensitive/)
-    return true
-  })
+  // The step proceeds without rule hits; no rule text and no spawn error reaches the model.
+  await h.hooks["execute.before"](write("s1", "unmatched.txt"))
+  assert.ok(h.warnings.includes("match"))
+  const read = { tool: "read", sessionID: "s1", status: "completed",
+    input: { path: "unmatched.txt" }, result: { content: "text" } }
+  await h.hooks["execute.after"](read)
+  assert.equal(read.result.content, "text")
   h.cleanup()
 })
 
@@ -593,7 +744,8 @@ test("each plugin instance wires its own real cache, injected auth and storage",
       scan: async ({ prefix }) => ({ entries: [...values].filter(([key]) => key.startsWith(prefix))
         .map(([key, value]) => ({ key, value })) }),
       set: async (key, value) => values.set(key, value), remove: async (key) => values.delete(key),
-    }, session: { hook: async (name, fn) => { hooks[name] = fn } },
+    }, session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } },
     tool: { hook: async (name, fn) => { hooks[name] = fn } } }))
     const input = event(`s${index}`)
     await readyRequest(() => hooks.context(input))
@@ -624,7 +776,8 @@ test("cold cache fails closed with a sanitized notice and recovers after an hour
     scan: async ({ prefix }) => ({ entries: [...values].filter(([key]) => key.startsWith(prefix))
       .map(([key, value]) => ({ key, value })) }),
     set: async (key, value) => values.set(key, value), remove: async (key) => values.delete(key),
-  }, session: { hook: async (name, fn) => { hooks[name] = fn } },
+  }, session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } },
   tool: { hook: async (name, fn) => { hooks[name] = fn } } })
   await firstStarted
   await assert.rejects(hooks.context(event()), /Router-Vorgaben nicht verfügbar/)
@@ -657,7 +810,8 @@ test("real cache restores a validated ruleset for offline hooks and emits a warn
       load, monotonicNow: () => 1000, setTimeout: () => 1, clearTimeout: () => {},
     } })
     const cleanup = await plugin.setup({ options: { router: true }, rpc: rpcStub, storage,
-      session: { hook: async (name, fn) => { hooks[name] = fn } },
+      session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } },
       tool: { hook: async (name, fn) => { hooks[name] = fn } } })
     return { hooks, cleanup }
   }
@@ -715,11 +869,9 @@ test("matcher failures are sanitized and changes during matching invalidate the 
   const failing = await harness({ rules, status: "ready" }, {
     matchRouterRules: async () => { throw new Error("secret rule content") },
   })
-  await assert.rejects(failing.hooks["execute.before"](write("s1", "a.py")), (error) => {
-    assert.match(error.message, /Router/)
-    assert.doesNotMatch(error.message, /secret/)
-    return true
-  })
+  // A throwing matcher is a technical failure: the step continues without hits and sanitized.
+  await failing.hooks["execute.before"](write("s1", "a.py"))
+  assert.ok(failing.warnings.includes("match"))
   failing.cleanup()
 })
 
@@ -814,7 +966,8 @@ test("missing auth and invalid router origins fail closed without exposing bound
       setTimeout: () => 1, clearTimeout: () => {} })
     const cleanup = await plugin.setup({ options: { router: { baseURL } }, rpc: rpcStub,
       storage: { get: async () => undefined, set: async () => {}, remove: async () => {} },
-      session: { hook: async (name, fn) => { hooks[name] = fn } },
+      session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } },
       tool: { hook: async (name, fn) => { hooks[name] = fn } } })
     await assert.rejects(hooks.context(event()), (error) => {
       assert.match(error.message, /MODEL_ROUTER_KEY/)
@@ -857,7 +1010,8 @@ test("registered RPC commits per-name choices, isolates subjects and survives pl
       }) })
     const cleanup = await plugin.setup({ options: { router: true, disabledFile: "unused-old-file" }, storage,
       rpc: { register: async (contract, handlers) => { rpc = { contract, ...handlers } } },
-      session: { hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } })
+      session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } })
     return { rpc, hooks, cleanup }
   }
   let instance = await make()
@@ -893,7 +1047,7 @@ test("credential changes during a toggle reject the stale update without writing
     storage: { get: async (key) => { subject = "different_principal_123456789"; return values.get(key) },
       set: async (key, value) => values.set(key, value), remove: async (key) => values.delete(key) },
     rpc: { register: async (_contract, handlers) => { rpc = handlers } },
-    session: { hook: async () => {} }, tool: { hook: async () => {} } })
+    session: { get: async () => ({ location: { directory: process.cwd() } }), hook: async () => {} }, tool: { hook: async () => {} } })
   await assert.rejects(rpc.setDisabled({ name: "optional_rule", disabled: true }))
   assert.equal(values.size, 0)
   cleanup()
@@ -916,7 +1070,8 @@ test("transient credential loss preserves the download interval for the same ide
   const cleanup = await plugin.setup({ options: { router: true }, rpc: rpcStub, storage: {
     get: async (key) => values.get(key), set: async (key, value) => values.set(key, value),
     remove: async (key) => values.delete(key),
-  }, session: { hook: async (name, fn) => { hooks[name] = fn } },
+  }, session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } },
   tool: { hook: async (name, fn) => { hooks[name] = fn } } })
   try {
     await readyRequest(() => hooks.context(event()))
@@ -956,7 +1111,8 @@ test("the real cache rechecks credentials and recreates its source on subject ch
   } })
   const cleanup = await plugin.setup({ options: { router: true }, storage,
     rpc: { register: async (_contract, handlers) => { rpc = handlers } },
-    session: { hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } })
+    session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } })
   await readyRequest(async () => assert.equal((await rpc.list({})).rules[0].name, "first"))
   subject = "different_principal_123456789"
   await readyRequest(async () => assert.equal((await rpc.list({})).rules[0].name, "second"))
@@ -990,7 +1146,8 @@ test("router selections neither read nor modify an existing legacy personal file
       storage: { get: async (key) => values.get(key), set: async (key, value) => values.set(key, value),
         remove: async (key) => values.delete(key) },
       rpc: { register: async (_contract, handlers) => { rpc = handlers } },
-      session: { hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } })
+      session: { get: async () => ({ location: { directory: process.cwd() } }),
+      hook: async (name, fn) => { hooks[name] = fn } }, tool: { hook: async () => {} } })
     const input = event()
     await hooks.context(input)
     assert.match(text(input), /# optional_rule/)
@@ -1024,7 +1181,7 @@ test("concurrent stale RPCs from two instances write independent choice keys", a
           status: "ready" }), dispose: () => {} }) })
     const cleanup = await plugin.setup({ options: { router: true }, storage,
       rpc: { register: async (_contract, handlers) => { rpc = handlers } },
-      session: { hook: async () => {} }, tool: { hook: async () => {} } })
+      session: { get: async () => ({ location: { directory: process.cwd() } }), hook: async () => {} }, tool: { hook: async () => {} } })
     return { rpc, cleanup }
   }
   const first = await make()
@@ -1057,8 +1214,84 @@ test("model curation also applies in router mode", async () => {
   const plugin = createPlugin({ matchRouterRules: undefined })
   const cleanup = await plugin.setup({ options: { router: true, models: { provider: ["allowed"] } }, rpc: rpcStub,
     model: { transform: async () => { transformed = true } },
-    session: { hook: async () => {} }, tool: { hook: async () => {} },
+    session: { get: async () => ({ location: { directory: process.cwd() } }), hook: async () => {} }, tool: { hook: async () => {} },
   })
   assert.equal(transformed, true)
   cleanup()
+})
+
+test("the RPC list delivers display globs only on request and keeps the legacy shape the default", async () => {
+  const make = (paths, optional = false) => createRouterRulesRpc({ getSnapshot: async () => ({ rules: [
+    rule("javascript", { paths, optional }),
+  ], disabled: [], scope: "scope" }), setChoice: async () => {} })
+  const rpc = make(["**/*.js"], true)
+  // Legacy clients ask without the flag and parse exactly three fields per rule.
+  assert.deepEqual((await rpc.list({})).rules, [
+    { name: "javascript", title: "javascript", optional: true },
+  ])
+  assert.deepEqual(await rpc.list(), (await rpc.list({})))
+  assert.deepEqual((await rpc.list({ globs: true })).rules, [
+    { name: "javascript", title: "javascript", optional: true, globs: ["**/*.js"] },
+  ])
+  // The switch reply never carries globs, whatever the request asked for.
+  const set = await rpc.setDisabled({ name: "javascript", disabled: true })
+  assert.equal(set.rules[0].globs, undefined)
+  const empty = make([])
+  assert.deepEqual((await empty.list({ globs: true })).rules[0].globs, [])
+  const bad = make(["x".repeat(201)])
+  await assert.rejects(bad.list({ globs: true }), /Router-Vorgaben nicht verfügbar/)
+  // An unrequested flag or wrong type keeps the legacy shape.
+  assert.deepEqual((await rpc.list({ globs: "yes" })).rules[0].globs, undefined)
+})
+
+test("repeated edit retries pass after one injection and later turns keep the rule text", async () => {
+  const h = await harness({ rules, status: "ready" })
+  await assert.rejects(h.hooks["execute.before"](write("s1", "a.py")), /cubeone-vorgabe:path/)
+  await h.hooks.context(event())
+  await h.hooks["execute.before"](write("s1", "a.py"))
+  await h.hooks["execute.before"](write("s1", "a.py"))
+  // A hit conditional rule is provided again by every later model hook: earlier system text is not part of
+  // the messages, so the model must never lose it to dropped tool errors or compaction.
+  const second = event()
+  await h.hooks.context(second)
+  assert.match(text(second), /cubeone-vorgabe:path /)
+  h.cleanup()
+})
+
+test("a JavaScript test file only pulls the JavaScript rule, not language or security rules", async () => {
+  const languageRules = [
+    rule("general", {}),
+    rule("bash", { paths: ["**/*.sh"] }),
+    rule("csharp", { paths: ["**/*.cs"] }),
+    rule("docker", { paths: ["**/Dockerfile*", "**/*.Dockerfile", "**/docker-compose*.yml", "**/compose*.yaml"] }),
+    rule("gitlab-ci", { paths: ["**/.gitlab-ci.yml"] }),
+    rule("html-css", { paths: ["**/*.html", "**/*.css"] }),
+    rule("java", { paths: ["**/*.java"] }),
+    rule("javascript", { paths: ["**/*.js"] }),
+    rule("mcp", { paths: ["**/*mcp*"] }),
+    rule("oidc", { paths: ["**/*auth*", "**/*oidc*", "**/*oauth*"] }),
+    rule("php", { paths: ["**/*.php"] }),
+    rule("python", { paths: ["**/*.py"] }),
+    rule("r", { paths: ["**/*.r", "**/*.R"] }),
+    rule("sicherheit", { paths: ["**/*.sql", "**/*session*", "**/*migration*"], content: "passwor[dt]" }),
+    rule("sql", { paths: ["**/*.sql"] }),
+    rule("vba", { paths: ["**/*.frm", "**/*.cls", "**/*.bas"] }),
+  ]
+  const h = await harness({ rules: languageRules, status: "ready" })
+  const input = event()
+  await h.hooks.context(input)
+  assert.match(text(input), /# general/)
+  for (const name of ["bash", "csharp", "docker", "gitlab-ci", "html-css", "java", "javascript", "mcp", "oidc",
+    "php", "python", "r", "sicherheit", "sql", "vba"]) {
+    assert.doesNotMatch(text(input), new RegExp(`cubeone-vorgabe:${name} `))
+  }
+  await assert.rejects(h.hooks["execute.before"](write("s1", "test/gui-router.test.js", "plain test text")), (error) => {
+    assert.match(error.message, /cubeone-vorgabe:javascript /)
+    for (const name of ["bash", "csharp", "docker", "gitlab-ci", "html-css", "java", "mcp", "oidc", "php",
+      "python", "r", "sicherheit", "sql", "vba"]) {
+      assert.doesNotMatch(error.message, new RegExp(`cubeone-vorgabe:${name} `))
+    }
+    return true
+  })
+  h.cleanup()
 })

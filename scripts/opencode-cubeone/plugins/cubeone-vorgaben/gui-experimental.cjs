@@ -17,7 +17,12 @@ const snapshotSchema = {
       type: "array",
       items: {
         type: "object",
-        properties: { name: nameSchema, title: { type: "string" }, optional: { type: "boolean" } },
+        properties: {
+          name: nameSchema,
+          title: { type: "string" },
+          optional: { type: "boolean" },
+          globs: { type: "array", items: { type: "string" } },
+        },
         required: ["name", "title", "optional"],
         additionalProperties: false,
       },
@@ -31,7 +36,12 @@ const RulesRpc = {
   id: "cubeone-vorgaben.rules",
   methods: {
     list: {
-      input: { type: "object", properties: {}, required: [], additionalProperties: false },
+      input: {
+        type: "object",
+        properties: { globs: { type: "boolean" } },
+        required: [],
+        additionalProperties: false,
+      },
       output: snapshotSchema,
     },
     setDisabled: {
@@ -54,14 +64,18 @@ const CursorRulesRpc = {
   methods: {
     list: {
       input: {
-        type: "object", properties: { sessionID: { type: "string" } },
+        type: "object",
+        properties: { sessionID: { type: "string" }, globs: { type: "boolean" } },
         required: ["sessionID"], additionalProperties: false,
       },
       output: {
         type: "array",
         items: {
           type: "object",
-          properties: { name: { type: "string" }, alwaysApply: { type: "boolean" } },
+          properties: {
+            name: { type: "string" }, alwaysApply: { type: "boolean" },
+            globs: { type: "array", items: { type: "string" } },
+          },
           required: ["name", "alwaysApply"], additionalProperties: false,
         },
       },
@@ -70,9 +84,21 @@ const CursorRulesRpc = {
   events: {},
 }
 const REFRESH_MS = 30_000
+const GLOBS_LIMIT = 32
+const GLOB_LIMIT = 200
+const GLOB_DISPLAY_LIMIT = 160
 const validName = (name) => typeof name === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)
   && !/[^a-z0-9_-]/.test(name)
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+
+// Globs are display text only: bounded and free of control characters, so nothing unsafe reaches the pill.
+function safeGlobs(rule) {
+  if (rule.globs === undefined) return []
+  if (!Array.isArray(rule.globs) || rule.globs.length > GLOBS_LIMIT
+    || rule.globs.some((glob) => typeof glob !== "string" || !glob || glob.length > GLOB_LIMIT
+      || /[\x00-\x1f\x7f]/.test(glob))) return undefined
+  return [...rule.globs]
+}
 
 // Only retain the metadata needed by the pill, never rule bodies or credentials.
 function parseSnapshot(value) {
@@ -82,11 +108,18 @@ function parseSnapshot(value) {
   const names = new Set()
   const rules = []
   for (const rule of value.rules) {
-    if (!record(rule) || Object.keys(rule).length !== 3 || !validName(rule.name) || names.has(rule.name)
+    if (!record(rule) || Object.keys(rule).some((key) => !["name", "title", "optional", "globs"].includes(key))
+      || !["name", "title", "optional"].every((key) => key in rule)
+      || !validName(rule.name) || names.has(rule.name)
       || typeof rule.title !== "string" || !rule.title.trim() || /[\x00-\x1f\x7f]/.test(rule.title)
       || typeof rule.optional !== "boolean") return undefined
+    const globs = safeGlobs(rule)
+    if (!globs) return undefined
     names.add(rule.name)
-    rules.push({ name: rule.name, title: rule.title, optional: rule.optional })
+    const meta = { name: rule.name, title: rule.title, optional: rule.optional }
+    // Globs stay absent when the server did not send them, so the legacy three-field shape is preserved.
+    if (rule.globs !== undefined) meta.globs = globs
+    rules.push(meta)
   }
   if (value.disabled.some((name) => !validName(name))) return undefined
   const disabled = new Set(value.disabled)
@@ -319,9 +352,20 @@ function setupCursorPill(ctx) {
       const location = session.location?.workspaceID === undefined
         ? { directory: session.directory }
         : { directory: session.directory, workspaceID: session.location.workspaceID }
-      const next = await client.rpc(CursorRulesRpc).list({ sessionID: session.id }, { location, signal: ctx.signal })
+      const rpc = client.rpc(CursorRulesRpc)
+      let next
+      try {
+        next = await rpc.list({ sessionID: session.id, globs: true }, { location, signal: ctx.signal })
+      } catch (error) {
+        if (ctx.signal?.aborted) throw error
+        next = await rpc.list({ sessionID: session.id }, { location, signal: ctx.signal })
+      }
       if (valid(target)) setRules(Array.isArray(next) ? next.filter((rule) =>
-        typeof rule?.name === "string" && typeof rule.alwaysApply === "boolean") : [])
+        typeof rule?.name === "string" && typeof rule.alwaysApply === "boolean"
+        && (rule.globs === undefined || (Array.isArray(rule.globs)
+          && rule.globs.length <= GLOBS_LIMIT && rule.globs.every((glob) =>
+            typeof glob === "string" && glob.length > 0 && glob.length <= GLOB_LIMIT
+            && !/[\x00-\x1f\x7f]/.test(glob))))) : [])
     } catch {
       if (valid(target)) setRules([])
     } finally {
@@ -353,10 +397,16 @@ function setupCursorPill(ctx) {
       if (!current.length) return undefined
       return {
         label: ctx.t("cursor.pill"), icon: "lock",
-        rows: current.map((rule) => ({
-          id: rule.name, label: rule.name, icon: "lock",
-          detail: ctx.t(rule.alwaysApply ? "cursor.always" : "cursor.scoped"),
-        })),
+        rows: current.map((rule) => {
+          let detail = ctx.t("cursor.scoped.unknown")
+          if (rule.alwaysApply) detail = ctx.t("cursor.scoped")
+          else if (rule.globs?.length) {
+            const globs = rule.globs.join(", ")
+            detail = globs.length > GLOB_DISPLAY_LIMIT
+              ? `${globs.slice(0, GLOB_DISPLAY_LIMIT)}…` : globs
+          }
+          return { id: rule.name, label: rule.name, icon: "lock", detail }
+        }),
       }
     },
   })
@@ -375,8 +425,8 @@ exports.default = Plugin.define({
     en: {
       pill: "Policies",
       "cursor.pill": "Cursor rules",
-      "cursor.always": "Always applied",
       "cursor.scoped": "Project rule",
+      "cursor.scoped.unknown": "Scoped rule (globs unavailable)",
       title: "Policies",
       "tier.mandatory": "mandatory",
       "tier.optional.on": "optional · active",
@@ -393,8 +443,8 @@ exports.default = Plugin.define({
     de: {
       pill: "Richtlinien",
       "cursor.pill": "Cursor-Regeln",
-      "cursor.always": "Gilt immer",
       "cursor.scoped": "Projektregel",
+      "cursor.scoped.unknown": "Bedingte Regel (Globs nicht verfügbar)",
       title: "Richtlinien",
       "tier.mandatory": "Pflicht",
       "tier.optional.on": "optional · aktiv",
@@ -444,6 +494,26 @@ exports.default = Plugin.define({
     const locationOf = (target) => target.workspaceID === undefined
       ? { directory: target.directory } : { directory: target.directory, workspaceID: target.workspaceID }
     const failed = () => ({ error: true, rules: [], disabled: new Set() })
+    // Older servers reject unknown request fields with additionalProperties: false; one plain retry covers them.
+    const listWithGlobs = async (rpc, options) => {
+      try {
+        return await rpc.list({ globs: true }, options)
+      } catch (error) {
+        if (options?.signal?.aborted) throw error
+        return await rpc.list({}, options)
+      }
+    }
+    // A switch reply keeps the legacy three-field shape; carry the shown globs over until the next refresh.
+    const withPreservedGlobs = (next, previous) => {
+      if (!previous || previous.error) return next
+      const before = new Map(previous.rules.filter((rule) => rule.globs !== undefined).map((rule) => [rule.name, rule.globs]))
+      if (!before.size) return next
+      return {
+        ...next,
+        rules: next.rules.map((rule) => (rule.globs === undefined && before.has(rule.name)
+          ? { ...rule, globs: before.get(rule.name) } : rule)),
+      }
+    }
     const request = (target, operation, isToggle = false) => {
       const previous = target.tail ?? Promise.resolve()
       target.tail = previous.catch(() => {}).then(async () => {
@@ -454,7 +524,7 @@ exports.default = Plugin.define({
           if (!valid(target)) return
           const next = parseSnapshot(result)
           if (!next) throw new Error("Invalid snapshot")
-          setState(next)
+          setState(isToggle ? withPreservedGlobs(next, state()) : next)
           if (isToggle && result.profileFailures > 0) {
             try {
               ctx.toast?.show?.({ variant: "warning", title: ctx.t("pill"), description: ctx.t("sync.partial") })
@@ -469,7 +539,8 @@ exports.default = Plugin.define({
         }
       })
     }
-    const load = (target) => request(target, (rpc, options) => rpc.list({}, options))
+    // Globs are display-only metadata: requested explicitly so older servers keep answering the plain shape.
+    const load = (target) => request(target, listWithGlobs)
     const toggle = (target, name) => {
       if (!valid(target) || !validName(name)) return
       request(target, (rpc, options) => {
@@ -500,11 +571,14 @@ exports.default = Plugin.define({
         if (current.error) return { ...base, rows: [{ id: "failed", label: ctx.t("failed"), icon: "circle-xmark", tone: "danger", run: selected ? () => load(selected) : undefined }] }
         const rows = current.rules.map((rule) => {
           const isOff = rule.optional && current.disabled.has(rule.name)
+          const tier = !rule.optional ? ctx.t("tier.mandatory") : ctx.t(isOff ? "tier.optional.off" : "tier.optional.on")
+          const globs = rule.globs?.length ? rule.globs.join(", ") : ""
+          const shown = globs.length > GLOB_DISPLAY_LIMIT ? `${globs.slice(0, GLOB_DISPLAY_LIMIT)}…` : globs
           return {
             id: rule.name,
             label: rule.title,
             icon: !rule.optional ? "lock" : isOff ? "circle-ban-sign" : "circle-check",
-            detail: !rule.optional ? ctx.t("tier.mandatory") : ctx.t(isOff ? "tier.optional.off" : "tier.optional.on"),
+            detail: shown ? `${tier} · ${shown}` : tier,
             run: rule.optional ? () => toggle(selected, rule.name) : undefined,
           }
         })

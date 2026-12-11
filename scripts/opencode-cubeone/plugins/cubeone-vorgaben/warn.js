@@ -22,6 +22,8 @@ const ALLOWED_REASONS = new Set([
   'validation',
   'storage',
   'invalidated',
+  'match',
+  'directory',
 ]);
 
 /**

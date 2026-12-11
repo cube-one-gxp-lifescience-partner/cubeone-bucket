@@ -131,14 +131,18 @@ const CursorRulesRpc = {
   methods: {
     list: {
       input: {
-        type: "object", properties: { sessionID: { type: "string" } },
+        type: "object",
+        properties: { sessionID: { type: "string" }, globs: { type: "boolean" } },
         required: ["sessionID"], additionalProperties: false,
       },
       output: {
         type: "array",
         items: {
           type: "object",
-          properties: { name: { type: "string" }, alwaysApply: { type: "boolean" } },
+          properties: {
+            name: { type: "string" }, alwaysApply: { type: "boolean" },
+            globs: { type: "array", items: { type: "string" } },
+          },
           required: ["name", "alwaysApply"], additionalProperties: false,
         },
       },
@@ -274,6 +278,7 @@ function createCursorRules(ctx, deps = {}) {
     ownMatcher = matcher
   }
   const projects = new Map()
+  const directories = new Map()
   const sessions = new Map()
   const stateOf = (sessionID) => {
     let state = sessions.get(sessionID)
@@ -289,15 +294,33 @@ function createCursorRules(ctx, deps = {}) {
     for (const match of text.matchAll(/cubeone-cursor:([a-f0-9]+)/gi)) found.add(match[1].toLowerCase())
     return found
   }
+  const warn = deps.warn ?? createWarn()
   const directoryOf = async (sessionID) => {
     if (!sessionID) return undefined
-    try {
-      const info = await ctx.session.get?.({ sessionID })
-      const directory = info?.location?.directory ?? info?.directory
-      if (typeof directory === "string" && path.isAbsolute(directory)) return path.resolve(directory)
-    } catch {
-      // Never fall back to another project's plugin location.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const info = await ctx.session.get?.({ sessionID })
+        const directory = info?.location?.directory ?? info?.directory
+        if (typeof directory === "string" && path.isAbsolute(directory)) {
+          const resolved = path.resolve(directory)
+          directories.set(sessionID, resolved)
+          return resolved
+        }
+      } catch {
+        // Never fall back to another project's plugin location; retry instead.
+      }
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 50))
     }
+    // A session's own last-known directory is safe to reuse; other sessions and the
+    // plugin location are never substitutes for a failed lookup.
+    const previous = directories.get(sessionID)
+    if (previous !== undefined) {
+      warn("directory")
+      return previous
+    }
+    // Without a resolved session project, path rules cannot be scoped; proceed
+    // without cursor hits instead of guessing a directory.
+    warn("directory")
     return undefined
   }
   const rulesOf = (directory) => {
@@ -321,6 +344,9 @@ function createCursorRules(ctx, deps = {}) {
   const matching = async (input, files) => {
     if (!files.length) return []
     const directory = await directoryOf(input.sessionID)
+    // Without a resolved session directory the globs cannot be scoped; the step is not blocked
+    // and no rule is invented: it continues without cursor hits and retries on the next access.
+    if (directory === undefined) return []
     const rules = rulesOf(directory).filter((rule) => !rule.alwaysApply && rule.patterns.length)
     if (!rules.length || typeof matcher !== "function") return []
     let root
@@ -345,7 +371,12 @@ function createCursorRules(ctx, deps = {}) {
     } catch {
       hits = null
     }
-    if (!Array.isArray(hits)) return rules
+    // A technical matching failure must neither block the step nor invent matches: the step
+    // continues without cursor hits, and rules already injected stay in the context.
+    if (!Array.isArray(hits)) {
+      warn("match")
+      return []
+    }
     const matched = new Set(hits.map((hit) => hit?.rule?.version).filter(Boolean))
     return rules.filter((rule) => matched.has(rule.version))
   }
@@ -354,12 +385,17 @@ function createCursorRules(ctx, deps = {}) {
     directoryOf,
     listInDirectory: (directory) => rulesOf(directory)
       .map(({ name, alwaysApply }) => ({ name, alwaysApply })),
-    list: async ({ sessionID }) => rulesOf(await directoryOf(sessionID))
-      .map(({ name, alwaysApply }) => ({ name, alwaysApply })),
+    list: async ({ sessionID, globs }) => rulesOf(await directoryOf(sessionID))
+      .map(({ name, alwaysApply, patterns }) => globs
+        ? { name, alwaysApply, globs: patterns } : { name, alwaysApply }),
     matching,
     contextText: async (input) => {
       stateOf(input.sessionID).visible = visible(input.messages)
-      return rulesOf(await directoryOf(input.sessionID)).filter((rule) => rule.alwaysApply).map(block).join("\n\n")
+      const directory = await directoryOf(input.sessionID)
+      // Without a resolved session directory the alwaysApply rules of the session project are
+      // unknown; the model call is not blocked: the text is omitted, warned about and retried.
+      if (directory === undefined) return ""
+      return rulesOf(directory).filter((rule) => rule.alwaysApply).map(block).join("\n\n")
     },
     before: (input, hits) => {
       const missing = hits.filter((rule) => !stateOf(input.sessionID).visible.has(rule.id))
@@ -377,7 +413,8 @@ function createCursorRules(ctx, deps = {}) {
 }
 
 /** The local rule folders and the disabled file: used whenever `router` is missing or false. */
-async function setupLegacy(ctx, cursor) {
+async function setupLegacy(ctx, cursor, deps = {}) {
+  const warn = deps.warn ?? createWarn()
   const dirs = Array.isArray(ctx.options?.dirs) ? ctx.options.dirs.filter((dir) => typeof dir === "string") : []
   const gate = ctx.options?.gate !== false
   const rulesOptional = typeof ctx.options?.rulesOptional === "string" ? ctx.options.rulesOptional : undefined
@@ -445,11 +482,23 @@ async function setupLegacy(ctx, cursor) {
       for (const file of hit.files) if (!previous.files.includes(file)) previous.files.push(file)
     }
   }
+  // File access is never blocked on an unresolved directory; the plugin location is never a
+  // substitute because a child session can run in another project. A transient lookup failure is
+  // retried within the hook and again on the next hook; while unresolved, path rules are skipped
+  // with a warning and content rules still apply.
   const directoryOf = async (sessionID, state) => {
-    if (state.directory === undefined) {
-      const info = await ctx.session.get({ sessionID }).catch(() => undefined)
-      state.directory = info?.location?.directory ?? info?.directory ?? ctx.location?.directory ?? ""
+    for (let attempt = 0; typeof state.directory !== "string" && attempt < 3; attempt += 1) {
+      let info
+      try {
+        info = await ctx.session.get?.({ sessionID })
+      } catch {
+        info = undefined
+      }
+      const directory = info?.location?.directory ?? info?.directory
+      if (typeof directory === "string" && path.isAbsolute(directory)) state.directory = path.resolve(directory)
+      else if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 50))
     }
+    if (typeof state.directory !== "string") warn("directory")
     return state.directory
   }
   const known = (state, id) => state.visible.has(id) || state.shown.has(id)
@@ -485,7 +534,10 @@ async function setupLegacy(ctx, cursor) {
     const active = gate ? currentRules() : []
     if (!active.length) return cursor.before(input, await cursor.matching(input, files))
     const state = stateOf(input.sessionID)
-    const hits = applicable(active, files, written, await directoryOf(input.sessionID, state))
+    const directory = await directoryOf(input.sessionID, state)
+    // Without the session's own directory, path rules cannot be scoped; the step is not blocked:
+    // content rules still apply, path rules are skipped with a warning and retried later.
+    const hits = applicable(active, directory === undefined ? [] : files, written, directory)
     note(state, hits)
     const missing = hits.filter((hit) => !known(state, hit.rule.id))
     if (!missing.length) return cursor.before(input, await cursor.matching(input, files))
@@ -507,9 +559,10 @@ async function setupLegacy(ctx, cursor) {
     cursor.after(input, await cursor.matching(input, files))
     const active = currentRules()
     if (!active.length) return
+    const state = stateOf(input.sessionID)
+    const directory = await directoryOf(input.sessionID, state)
     try {
-      const state = stateOf(input.sessionID)
-      const hits = applicable(active, files, text, await directoryOf(input.sessionID, state))
+      const hits = applicable(active, directory === undefined ? [] : files, text, directory)
       note(state, hits)
       if (!hits.length) return
       const blocks = hits.map((hit) => {
@@ -556,7 +609,12 @@ const snapshotSchema = {
       type: "array",
       items: {
         type: "object",
-        properties: { name: nameSchema, title: { type: "string" }, optional: { type: "boolean" } },
+        properties: {
+          name: nameSchema,
+          title: { type: "string" },
+          optional: { type: "boolean" },
+          globs: { type: "array", items: { type: "string" } },
+        },
         required: ["name", "title", "optional"],
         additionalProperties: false,
       },
@@ -570,7 +628,12 @@ export const RulesRpc = {
   id: "cubeone-vorgaben.rules",
   methods: {
     list: {
-      input: { type: "object", properties: {}, required: [], additionalProperties: false },
+      input: {
+        type: "object",
+        properties: { globs: { type: "boolean" } },
+        required: [],
+        additionalProperties: false,
+      },
       output: snapshotSchema,
     },
     setDisabled: {
@@ -589,9 +652,25 @@ export const RulesRpc = {
   events: {},
 }
 
+const GLOBS_LIMIT = 32
+const GLOB_LIMIT = 200
+
+/** Display-only path patterns of a rule, bounded and free of control characters; invalid input fails closed. */
+function ruleGlobs(rule) {
+  const globs = rule.globs ?? rule.paths ?? []
+  if (!Array.isArray(globs) || globs.length > GLOBS_LIMIT
+    || globs.some((glob) => typeof glob !== "string" || !glob || glob.length > GLOB_LIMIT
+      || /[\x00-\x1f\x7f]/.test(glob))) {
+    throw unavailable()
+  }
+  return [...globs]
+}
+
 /**
  * RPC handlers for the Richtlinien GUI. They return names, titles and the optional flag only, never rule text.
- * Only an optional rule of the current snapshot can be switched; switches run one after the other.
+ * Display globs are added only when `list` is called with `{ globs: true }`; the legacy three-field shape stays
+ * the default so older GUI parsers keep working. Only an optional rule of the current snapshot can be switched;
+ * switches run one after the other.
  *
  * @param {Object} deps - Either `getSnapshot` and `setChoice`, or `getRules`, `readDisabled` and `writeDisabled`.
  * @param {Function} [deps.getSnapshot] - Resolves `{ rules, disabled, scope }` for the current identity.
@@ -618,7 +697,7 @@ export function createRouterRulesRpc(deps) {
           else current.delete(name)
           await deps.writeDisabled(current)
         }
-  const read = async () => {
+  const read = async (withGlobs = false) => {
     try {
       const snapshot = await getSnapshot()
       if (!record(snapshot) || !Array.isArray(snapshot.rules)) throw unavailable()
@@ -626,7 +705,9 @@ export function createRouterRulesRpc(deps) {
         if (!record(rule) || typeof rule.name !== "string" || !NAME.test(rule.name) || typeof rule.title !== "string") {
           throw unavailable()
         }
-        return { name: rule.name, title: rule.title, optional: rule.optional === true }
+        return withGlobs
+          ? { name: rule.name, title: rule.title, optional: rule.optional === true, globs: ruleGlobs(rule) }
+          : { name: rule.name, title: rule.title, optional: rule.optional === true }
       })
       return { rules, disabled: new Set(snapshot.disabled ?? []), scope: snapshot.scope }
     } catch {
@@ -639,7 +720,7 @@ export function createRouterRulesRpc(deps) {
   })
   let tail = Promise.resolve()
   return {
-    list: async () => view(await read()),
+    list: async (input) => view(await read(record(input) && input.globs === true)),
     setDisabled: async (input) => {
       if (!record(input) || typeof input.name !== "string" || !NAME.test(input.name) || typeof input.disabled !== "boolean") {
         throw new Error(INVALID_CHOICE)
@@ -879,18 +960,27 @@ async function setupRouter(ctx, deps, cursor) {
   const remember = (state, rule) => {
     state.hits.set(rule.id, { version: rule.version, seen: state.hits.get(rule.id)?.seen ?? false })
   }
+  // Only a directory resolved for this very session is cached; the plugin location is never a
+  // substitute because a child session can run in another project. A transient lookup failure is
+  // retried within the hook and again on the next hook; it never falls back to a guessed directory.
   const directoryOf = async (sessionID) => {
-    if (!directories.has(sessionID)) {
+    if (directories.has(sessionID)) return directories.get(sessionID)
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       let info
       try {
         info = await ctx.session.get?.({ sessionID })
       } catch {
         info = undefined
       }
-      const directory = info?.location?.directory ?? info?.directory ?? ctx.location?.directory
-      directories.set(sessionID, typeof directory === "string" && directory ? directory : undefined)
+      const directory = info?.location?.directory ?? info?.directory
+      if (typeof directory === "string" && path.isAbsolute(directory)) {
+        const resolved = path.resolve(directory)
+        directories.set(sessionID, resolved)
+        return resolved
+      }
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    return directories.get(sessionID)
+    return undefined
   }
   const matchRules = async (current, files, text, directory) => {
     const candidates = current.active.filter((rule) => rule.conditional)
@@ -899,9 +989,14 @@ async function setupRouter(ctx, deps, cursor) {
     try {
       result = await matcher(candidates, files, text.slice(0, MATCH_TEXT_LIMIT), directory)
     } catch {
-      throw unavailable()
+      result = null
     }
-    if (!Array.isArray(result)) throw unavailable()
+    if (!Array.isArray(result)) {
+      // A technical matching failure must neither block the step nor invent matches: the step
+      // continues without conditional hits, and rules already injected stay in the context.
+      warn("match")
+      return []
+    }
     const byId = new Map(candidates.map((rule) => [rule.id, rule]))
     return result.flatMap((hit) => {
       const rule = byId.get(hit?.rule?.id)
@@ -962,7 +1057,10 @@ async function setupRouter(ctx, deps, cursor) {
     if (!WRITING_TOOLS.has(input.tool)) return
     const current = await load()
     const { files, written } = touched(input.tool, input.input)
-    const hits = await matchRules(current, files, written, await directoryOf(input.sessionID))
+    const directory = await directoryOf(input.sessionID)
+    // Without a resolved session directory the path globs cannot be scoped; the step is not
+    // blocked: content rules still apply, path rules are skipped with a warning and retried later.
+    const hits = await matchRules(current, directory === undefined ? [] : files, written, directory)
     const cursorHits = await cursor.matching(input, files)
     await settle(current)
     const state = stateOf(input.sessionID)
@@ -994,7 +1092,10 @@ async function setupRouter(ctx, deps, cursor) {
     const current = await load()
     const { files, written } = touched(input.tool, input.input)
     const text = input.tool === "read" ? resultText(input.result) : written
-    const hits = await matchRules(current, files, text, await directoryOf(input.sessionID))
+    const directory = await directoryOf(input.sessionID)
+    // Without a resolved session directory the path globs cannot be scoped; the read is not
+    // blocked: content rules still apply, path rules are skipped with a warning and retried later.
+    const hits = await matchRules(current, directory === undefined ? [] : files, text, directory)
     const cursorHits = await cursor.matching(input, files)
     await settle(current)
     if (!hits.length) return cursor.after(input, cursorHits)
@@ -1065,7 +1166,7 @@ export function createPlugin(deps = {}) {
         // Cursor hooks remain active when the read-only pill is unavailable.
       }
       const cleanup = router !== undefined && router !== false
-        ? await setupRouter(ctx, deps, cursor) : await setupLegacy(ctx, cursor)
+        ? await setupRouter(ctx, deps, cursor) : await setupLegacy(ctx, cursor, deps)
       return () => {
         cleanup?.()
         cursor.dispose?.()

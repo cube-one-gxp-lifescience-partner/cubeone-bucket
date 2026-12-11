@@ -5,7 +5,17 @@ import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import plugin, { curatedModels, disableUncurated, loadAlways, loadRules, readDisabled } from "../server.js"
-import { applicable, globToRegExp, parseAlwaysRule, touched, visibleRules } from "../vorgaben.js"
+import {
+  applicable,
+  compileGlob,
+  expandGlob,
+  globToRegExp,
+  matchGlobTokens,
+  matchesPath,
+  parseAlwaysRule,
+  touched,
+  visibleRules,
+} from "../vorgaben.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const dirs = [path.join(root, "managed", "vorgaben"), path.join(root, "user", "vorgaben")]
@@ -32,6 +42,52 @@ test("the shipped rules all load", () => {
     "sql",
     "vba",
   ])
+})
+
+test("the bounded glob matcher agrees with the reference regex across file types and languages", () => {
+  const globs = [
+    "**/*.py", "**/*.{js,jsx,ts,tsx,mjs,cjs}", "**/*.go", "**/*.rs", "**/*.java", "**/*.cs",
+    "**/*.{html,css,scss}", "**/*auth*", "src/{auth,api}/**", "config/a.b", "**/x?name.js",
+    "**/*.md", "*.sql", "**/*.{yaml,yml}", "**/Dockerfile", "scripts/*.ps1", "**/*.{cpp,h,hpp}",
+  ]
+  const candidates = [
+    "main.py", "src/auth/callback.ts", "src/auth.js", "app.module.tsx", "index.mjs", "tool.cjs",
+    "server.go", "lib.rs", "Main.java", "Service.cs", "page.html", "style.scss", "src/api/user.go",
+    "config/a.b", "config/aXb", "src/x\nname.js", "README.md", "query.sql", "ci/deploy.yaml",
+    "Dockerfile", "nested/Dockerfile", "scripts/build.ps1", "src/util.hpp", "auth.ts", "readme.txt",
+  ]
+  for (const glob of globs) {
+    const regex = globToRegExp(glob)
+    const expansions = compileGlob(glob)
+    for (const candidate of candidates) {
+      assert.equal(
+        expansions.some((tokens) => matchGlobTokens(tokens, candidate)),
+        regex.test(candidate),
+        `glob ${glob} vs ${candidate}`,
+      )
+    }
+  }
+})
+
+test("folder prefixes match so **/*auth* covers src/auth/callback.ts, and segments stay inside one folder", () => {
+  const auth = { patterns: ["**/*auth*"] }
+  assert.equal(matchesPath(auth, "src/auth/callback.ts"), true)
+  assert.equal(matchesPath(auth, "auth.ts"), true)
+  assert.equal(matchesPath(auth, "src/readme.md"), false)
+  const py = { patterns: ["*.py"] }
+  assert.equal(matchesPath(py, "main.py"), true)
+  assert.equal(matchesPath(py, "src/main.py"), false)
+  assert.equal(matchesPath({ patterns: ["{broken"] }, "anything.txt"), false)
+})
+
+test("brace expansion is bounded and nested choices work", () => {
+  assert.deepEqual(expandGlob("src/{auth,api}/*.ts"), ["src/auth/*.ts", "src/api/*.ts"])
+  assert.deepEqual(expandGlob("{a,b}{1,2}.txt"), ["a1.txt", "a2.txt", "b1.txt", "b2.txt"])
+  assert.deepEqual(expandGlob("plain.txt"), ["plain.txt"])
+  assert.throws(() => expandGlob("unmatched{x.txt"))
+  let nested = "{a,b}"
+  for (let depth = 0; depth < 7; depth += 1) nested = `{${nested}${nested}}`
+  assert.throws(() => expandGlob(nested))
 })
 
 test("globs", () => {

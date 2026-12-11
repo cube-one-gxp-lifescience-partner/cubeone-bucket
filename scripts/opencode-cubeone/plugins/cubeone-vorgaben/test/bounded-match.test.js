@@ -82,9 +82,9 @@ test('a default matcher can return no match', async () => {
   }
 });
 
-test('malformed expressions and input bounds conservatively match every rule', async () => {
+test('malformed expressions and input bounds fail closed with null', async () => {
   const rules = [rule('valid', ['*.js']), { id: 'bad', patterns: ['{broken'], content: '[' }];
-  assert.equal((await createBoundedMatcher()(rules, ['file'], 'x'.repeat(200_001), directory)).length, 2);
+  assert.equal(await createBoundedMatcher()(rules, ['file'], 'x'.repeat(200_001), directory), null);
   for (const [files, text, dir] of [
     [['other.txt'], '', directory],
     [['other.txt'], 'x'.repeat(200_001), directory],
@@ -93,30 +93,17 @@ test('malformed expressions and input bounds conservatively match every rule', a
     [Array(129).fill('other.txt'), '', directory],
     [[], 'x', directory],
   ]) {
-    const hits = await matchSettled(rules, files, text, dir);
-    assert.deepEqual(hits.map((hit) => hit.rule.id), ['valid', 'bad']);
-    assert.ok(hits.every((hit) => hit.files.length > 0));
+    assert.equal(await matchSettled(rules, files, text, dir), null);
   }
 });
 
-test('fallback output is bounded for oversized file lists and paths', async () => {
-  const rules = Array.from({ length: 256 }, (_, index) => ({ id: `r${index}`, patterns: ['*.js'] }));
+test('oversized file lists and paths fail closed with null', async () => {
   const match = createBoundedMatcher();
+  assert.equal(await match(Array.from({ length: 257 }, (_, index) => ({ id: `r${index}`, patterns: ['*.js'] })),
+    ['a.js'], '', directory), null);
   const files = Array(5000).fill('some-file.js');
-  const hits = await match(rules, files, '', directory);
-  assert.equal(hits.length, 256);
-  assert.ok(hits.every((hit) => hit.files.length === 1 && hit.files[0] === '(Dateiliste zu lang oder ungültig)'));
-  const limit = Array.from({ length: 128 }, (_, index) => `f${index}`);
-  assert.deepEqual((await match([rules[0]], limit, 'x'.repeat(200001), directory))[0].files, limit);
-  assert.deepEqual((await match([rules[0]], [...limit, 'extra'], '', directory))[0].files,
-    ['(Dateiliste zu lang oder ungültig)']);
-  const short = 'x'.repeat(4094);
-  const long = 'x'.repeat(4095);
-  assert.deepEqual((await match([rules[0]], [short], 'x'.repeat(200001), directory))[0].files, [short]);
-  assert.deepEqual((await match([rules[0]], [long], 'x'.repeat(200001), directory))[0].files,
-    ['(Dateiliste zu lang oder ungültig)']);
-  assert.deepEqual((await match([rules[0]], ['x'.repeat(4097)], '', directory))[0].files,
-    ['(Dateiliste zu lang oder ungültig)']);
+  assert.equal(await match([{ id: 'r', patterns: ['*.js'] }], files, '', directory), null);
+  assert.equal(await match([{ id: 'r', patterns: ['*.js'] }], ['x'.repeat(4097)], '', directory), null);
   match.dispose();
 });
 
@@ -135,14 +122,12 @@ test('path matching uses raw names but displayed normal and fallback hits escape
   const contentHit = await matchSettled([contentRule], [controls], 'needle\nnext', directory);
   assert.deepEqual(contentHit, [{ rule: contentRule, files: [expected] }]);
   const match = createBoundedMatcher();
-  const fallback = await match(rules, [controls], 'x'.repeat(200001), directory);
-  assert.equal(fallback.length, 2);
-  assert.ok(fallback.every((hit) => hit.files[0] === expected));
+  assert.equal(await match(rules, [controls], 'x'.repeat(200001), directory), null);
   match.dispose();
 });
 
 test('spawn failures, child crashes, bad output and excessive streams fail closed', async () => {
-  const rules = [rule('safe', ['*.py'])];
+  const rules = [rule('safe', ['*.py'], /never/i)];
   const children = [];
   const starts = [
     () => { throw new Error('secret pattern and text'); },
@@ -153,22 +138,57 @@ test('spawn failures, child crashes, bad output and excessive streams fail close
     replaceScript("process.stderr.write('x'.repeat(5000))", children),
   ];
   for (const start of starts) {
-    const hits = await createBoundedMatcher(start, 3000)(rules, ['x.txt'], '', directory);
-    assert.equal(hits.length, 1);
-    assert.equal(hits[0].rule, rules[0]);
+    const hits = await createBoundedMatcher(start, 3000)(rules, ['x.txt'], 'text', directory);
+    assert.equal(hits, null);
     await waitForChildren(children);
   }
+});
+
+test('path-only batches start no child process and match in process', async () => {
+  const children = [];
+  let starts = 0;
+  const start = (executable, args, options) => {
+    starts += 1;
+    return spawn(executable, args, options);
+  };
+  const rules = [rule('python', ['**/*.py']), rule('web', ['**/*.{js,ts,tsx}'])];
+  const started = Date.now();
+  for (let round = 0; round < 20; round += 1) {
+    const hits = await createBoundedMatcher(start, 3000)(
+      rules,
+      ['src/auth/callback.ts', 'main.py', 'app.module.tsx', 'readme.md'],
+      '',
+      directory,
+    );
+    assert.deepEqual(hits.map((hit) => hit.rule.id), ['python', 'web']);
+  }
+  const elapsed = Date.now() - started;
+  assert.equal(starts, 0, 'path-only matching must not spawn a matcher process');
+  // Measurement: 20 in-process batches. The child-process variant pays one process start per batch.
+  console.log(`bounded-match in-process: 20 path-only batches in ${elapsed} ms`);
+  assert.ok(elapsed < 5000, `path-only matching must stay fast, took ${elapsed} ms`);
+});
+
+test('content batches still use exactly one child process per batch', async () => {
+  const children = [];
+  const match = createBoundedMatcher(observedStart(children), 10000);
+  const rules = [rule('content', [], /needle/i)];
+  const hits = await match(rules, ['a.txt'], 'needle', directory);
+  await waitForChildren(children);
+  assert.equal(children.length, 1, 'content matching must run in the child process');
+  assert.deepEqual(hits, [{ rule: rules[0], files: ['a.txt'] }]);
+  match.dispose();
 });
 
 test('saturation has no queue and all child slots are released on exit', async () => {
   const children = [];
   const match = createBoundedMatcher(replaceScript('setInterval(() => {}, 1000)', children), 1000);
-  const rules = [rule('path', ['*.py'])];
+  const rules = [rule('content', [], /never/i)];
   const calls = Array.from({ length: 4 }, () => match(rules, ['x.txt'], '', directory));
   assert.equal(children.length, 4);
-  assert.equal((await match(rules, ['x.txt'], '', directory)).length, 1);
+  assert.equal(await match(rules, ['x.txt'], '', directory), null);
   assert.equal(children.length, 4);
-  assert.ok((await Promise.all(calls)).every((hits) => hits.length === 1));
+  assert.ok((await Promise.all(calls)).every((hits) => hits === null));
   await waitForChildren(children);
   await match(rules, ['x.txt'], '', directory);
   await waitForChildren(children);
@@ -181,26 +201,26 @@ test('each matcher has four independent slots and dispose kills only its own chi
   const script = 'setInterval(() => {}, 1000)';
   const first = createBoundedMatcher(replaceScript(script, firstChildren), 30000);
   const second = createBoundedMatcher(replaceScript(script, secondChildren), 30000);
-  const rules = [rule('path', ['*.py'])];
+  const rules = [rule('content', [], /never/i)];
   try {
-    const firstCalls = Array.from({ length: 4 }, () => first(rules, ['x.txt'], '', directory));
+    const firstCalls = Array.from({ length: 4 }, () => first(rules, ['x.txt'], 'text', directory));
     const secondCalls = Array.from({ length: 4 }, () => second(rules, ['x.txt'], '', directory));
     assert.equal(firstChildren.length, 4);
     assert.equal(secondChildren.length, 4);
-    assert.equal((await first(rules, ['x.txt'], '', directory)).length, 1);
-    assert.equal((await second(rules, ['x.txt'], '', directory)).length, 1);
+    assert.equal(await first(rules, ['x.txt'], '', directory), null);
+    assert.equal(await second(rules, ['x.txt'], '', directory), null);
     assert.equal(firstChildren.length, 4);
     assert.equal(secondChildren.length, 4);
     first.dispose();
     first.dispose();
-    assert.ok((await Promise.all(firstCalls)).every((hits) => hits.length === 1));
+    assert.ok((await Promise.all(firstCalls)).every((hits) => hits === null));
     await waitForChildren(firstChildren);
     for (const { child } of firstChildren) assert.throws(() => process.kill(child.pid, 0));
     for (const { child } of secondChildren) assert.equal(child.killed, false);
-    assert.equal((await first(rules, ['x.txt'], '', directory)).length, 1);
+    assert.equal(await first(rules, ['x.txt'], '', directory), null);
     assert.equal(firstChildren.length, 4);
     second.dispose();
-    assert.ok((await Promise.all(secondCalls)).every((hits) => hits.length === 1));
+    assert.ok((await Promise.all(secondCalls)).every((hits) => hits === null));
     await waitForChildren(secondChildren);
     for (const { child } of secondChildren) assert.throws(() => process.kill(child.pid, 0));
   } finally {
@@ -226,7 +246,7 @@ test('child receives no environment secrets, no rule body and no data in command
       process.stdin.on('end', () => {
         const d = JSON.parse(input);
         const leaked = process.env.BOUNDED_MATCH_TEST_SECRET || JSON.stringify(d).includes('private-rule-body');
-        process.stdout.write(JSON.stringify([leaked ? [0] : []]));
+        process.stdout.write(JSON.stringify([Boolean(leaked)]));
       });`;
     const child = replaceScript(script, children)(executable, actualArgs, actualOptions);
     const end = child.stdin.end.bind(child.stdin);
@@ -234,7 +254,7 @@ test('child receives no environment secrets, no rule body and no data in command
     return child;
   };
   try {
-    const rules = [{ id: 'x', patterns: ['*.py'], body: 'private-rule-body', content: undefined }];
+    const rules = [{ id: 'x', patterns: ['*.py'], body: 'private-rule-body', content: 'needle' }];
     const hits = await createBoundedMatcher(start, 3000)(rules, ['file.txt'], 'test-unique-data', directory);
     await waitForChildren(children);
     assert.deepEqual(hits, []);
@@ -251,76 +271,92 @@ test('child receives no environment secrets, no rule body and no data in command
   }
 });
 
-test('pathological matches stay isolated; a real glob timeout kills the child and releases its PID', async () => {
-  const cases = [
-    { kind: 'content', deadline: 3000, rules: [rule('redos', [], /(a|aa)+$/i), rule('other', ['*.py'])],
-      files: ['other.txt'], text: `${'a'.repeat(3000)}!` },
-    { kind: 'glob', deadline: 5000, rules: [rule('redos', ['*a*a*a*a*a*a*a*a*a*a*a*b']), rule('other', ['*.py'])],
-      files: Array(40).fill(`${'a'.repeat(1000)}!`), text: '' },
-  ];
+test('a pathological content regex stays isolated in the child; its timeout kills the child and releases its PID', async () => {
+  const rules = [rule('redos', [], /(a|aa)+$/i), rule('other', ['*.py'])];
+  const files = ['other.txt'];
+  const text = `${'a'.repeat(3000)}!`;
+  const deadline = 3000;
   let beats = 0;
   const timer = setInterval(() => { beats += 1; }, 10);
+  const children = [];
+  let launch;
   try {
-    for (const { kind, deadline, rules, files, text } of cases) {
-      const children = [];
-      let launch;
-      await createBoundedMatcher((executable, args, options) => {
-        launch = { executable, args, options };
-        throw new Error('Capture process arguments');
-      })(rules, files, text, directory);
-      assert.ok(launch);
-      const script = `require('node:fs').writeSync(2, 'BOOT');\n${launch.args.at(-1)}`.replace(
-        'const { rules, relatives, text } = JSON.parse(data);',
-        "const { rules, relatives, text } = JSON.parse(data); require('node:fs').writeSync(2, 'READY');",
-      ).replace('process.stdout.write(JSON.stringify(hits));',
-        "require('node:fs').writeSync(2, 'DONE'); process.stdout.write(JSON.stringify(hits));");
-      const child = replaceScript(script, children)(launch.executable, launch.args, launch.options);
-      let diagnostic = '';
-      let killed = false;
-      const kill = child.kill.bind(child);
-      child.kill = (signal) => { killed = kill(signal); return killed; };
-      child.stderr.on('data', (chunk) => { diagnostic += chunk.toString(); });
-      let bootTimeout;
+    await createBoundedMatcher((executable, args, options) => {
+      launch = { executable, args, options };
+      throw new Error('Capture process arguments');
+    })(rules, files, text, directory);
+    assert.ok(launch);
+    const script = `require('node:fs').writeSync(2, 'BOOT');\n${launch.args.at(-1)}`.replace(
+      "const { rules, text } = JSON.parse(data);",
+      "const { rules, text } = JSON.parse(data); require('node:fs').writeSync(2, 'READY');",
+    ).replace('process.stdout.write(JSON.stringify(hits));',
+      "require('node:fs').writeSync(2, 'DONE'); process.stdout.write(JSON.stringify(hits));");
+    const child = replaceScript(script, children)(launch.executable, launch.args, launch.options);
+    let diagnostic = '';
+    let killed = false;
+    const kill = child.kill.bind(child);
+    child.kill = (signal) => { killed = kill(signal); return killed; };
+    child.stderr.on('data', (chunk) => { diagnostic += chunk.toString(); });
+    let bootTimeout;
+    try {
+      await Promise.race([
+        once(child.stderr, 'data'),
+        new Promise((_, reject) => {
+          bootTimeout = setTimeout(() => reject(new Error('child did not start')), 15000);
+        }),
+      ]);
+      clearTimeout(bootTimeout);
+      assert.ok(diagnostic.includes('BOOT'));
+      const match = createBoundedMatcher(() => child, deadline);
+      const start = Date.now();
+      const hits = await match(rules, files, text, directory);
+      if (diagnostic.includes('DONE')) assert.deepEqual(hits.map((hit) => hit.rule.id), ['redos', 'other']);
+      else assert.equal(hits, null);
+      assert.ok(Date.now() - start < deadline + 4000);
+      assert.ok(beats > 1);
+      let exitTimeout;
       try {
         await Promise.race([
-          once(child.stderr, 'data'),
+          Promise.all([children[0].exited, children[0].closed]),
           new Promise((_, reject) => {
-            bootTimeout = setTimeout(() => reject(new Error('child did not start')), 15000);
+            exitTimeout = setTimeout(() => reject(new Error('child did not exit')), 3000);
           }),
         ]);
-        clearTimeout(bootTimeout);
-        assert.ok(diagnostic.includes('BOOT'));
-        const match = createBoundedMatcher(() => child, deadline);
-        const start = Date.now();
-        const hits = await match(rules, files, text, directory);
-        assert.deepEqual(hits.map((hit) => hit.rule.id), ['redos', 'other']);
-        assert.ok(Date.now() - start < deadline + 4000);
-        assert.ok(beats > 1);
-        let exitTimeout;
-        try {
-          await Promise.race([
-            Promise.all([children[0].exited, children[0].closed]),
-            new Promise((_, reject) => {
-              exitTimeout = setTimeout(() => reject(new Error('child did not exit')), 3000);
-            }),
-          ]);
-        } finally {
-          clearTimeout(exitTimeout);
-        }
-        assert.ok(diagnostic.includes('READY'), `${kind} must have begun matching`);
-        if (kind === 'glob' || !diagnostic.includes('DONE')) {
-          assert.ok(Date.now() - start >= deadline - 50, `${kind} must reach the deadline`);
-          assert.equal(killed, true, `${kind} kill must succeed`);
-        }
-        assert.throws(() => process.kill(child.pid, 0), `${kind} process must no longer exist`);
-        match.dispose();
       } finally {
-        clearTimeout(bootTimeout);
-        if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
-        await children[0].closed;
+        clearTimeout(exitTimeout);
       }
+      assert.ok(diagnostic.includes('READY'), 'the child must have begun matching');
+      if (!diagnostic.includes('DONE')) {
+        assert.ok(Date.now() - start >= deadline - 50, 'the deadline must be reached');
+        assert.equal(killed, true, 'the kill must succeed');
+      }
+      assert.throws(() => process.kill(child.pid, 0), 'the process must no longer exist');
+      match.dispose();
+    } finally {
+      clearTimeout(bootTimeout);
+      if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+      await children[0].closed;
     }
   } finally {
     clearInterval(timer);
   }
+});
+
+test('a pathological glob cannot stall the main thread and starts no child process', async () => {
+  const rules = [rule('redos', ['*a*a*a*a*a*a*a*a*a*a*a*b']), rule('other', ['*.py'])];
+  const files = Array(40).fill(`${'a'.repeat(1000)}!`);
+  let starts = 0;
+  const start = (executable, args, options) => {
+    starts += 1;
+    return spawn(executable, args, options);
+  };
+  const started = Date.now();
+  const hits = await createBoundedMatcher(start, 5000)(rules, files, '', directory);
+  const elapsed = Date.now() - started;
+  assert.deepEqual(hits, []);
+  assert.equal(starts, 0, 'glob pathology must be decided in process');
+  // Measurement: the bounded glob matcher decides 40 pathological candidates without backtracking
+  // blowup; the former regex-in-child variant needed its 5000 ms deadline for the same input.
+  console.log(`bounded-match glob pathology: resolved in ${elapsed} ms without a child process`);
+  assert.ok(elapsed < 2000, `glob matching must stay bounded, took ${elapsed} ms`);
 });

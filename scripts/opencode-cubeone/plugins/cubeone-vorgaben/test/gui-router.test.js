@@ -119,10 +119,64 @@ test('the read-only Cursor pill ignores replies from the previous session', asyn
     finish([{ name: 'first.mdc', alwaysApply: false }]);
     await flush();
     assert.deepEqual(ui.show(second, 'cursor-rules').rows, [
-      { id: 'second.mdc', label: 'second.mdc', icon: 'lock', detail: 'cursor.always' },
+      { id: 'second.mdc', label: 'second.mdc', icon: 'lock', detail: 'cursor.scoped' },
     ]);
     assert.deepEqual(calls, [['first', { directory: '/first' }], ['second', { directory: '/second' }]]);
   } finally { ui.cleanup(); }
+});
+
+test('Cursor rows distinguish always rules and show bounded, safe globs', async () => {
+  const gui = loadGui();
+  const current = { ...session('ssh'), id: 'cursor-display' };
+  let pill;
+  const entries = [
+    { name: 'always.mdc', alwaysApply: true },
+    { name: 'scoped.mdc', alwaysApply: false, globs: ['src/**/*.js', 'tests/*.js'] },
+    { name: 'long.mdc', alwaysApply: false, globs: ['x'.repeat(200)] },
+    { name: 'unsafe.mdc', alwaysApply: false, globs: ['bad\npattern'] },
+    { name: 'missing.mdc', alwaysApply: false },
+  ];
+  const server = { client: { rpc: () => ({ list: async () => entries }) } };
+  const cleanup = gui.default.setup({
+    options: { router: true }, t: (key) => key,
+    add: (_, value) => { if (value.id === 'cursor-rules') pill = value; },
+    sessions: { current: () => current }, servers: { get: () => server },
+  });
+  try {
+    pill.show({ session: current });
+    await flush();
+    const rows = pill.show({ session: current }).rows;
+    assert.equal(rows.find((row) => row.id === 'always.mdc').detail, 'cursor.scoped');
+    assert.equal(rows.find((row) => row.id === 'scoped.mdc').detail, 'src/**/*.js, tests/*.js');
+    assert.equal(rows.find((row) => row.id === 'long.mdc').detail.length, 161);
+    assert.equal(rows.find((row) => row.id === 'missing.mdc').detail, 'cursor.scoped.unknown');
+    assert.equal(rows.some((row) => row.id === 'unsafe.mdc'), false);
+  } finally { cleanup(); }
+});
+
+test('Cursor rules retry the legacy request shape when optional glob capability is absent', async () => {
+  const gui = loadGui();
+  const current = { ...session('ssh'), id: 'cursor-legacy' };
+  const inputs = [];
+  let pill;
+  const server = { client: { rpc: () => ({ list: async (input) => {
+    inputs.push(input);
+    if ('globs' in input) throw new Error('unsupported field');
+    return [{ name: 'legacy.mdc', alwaysApply: false }];
+  } }) } };
+  const cleanup = gui.default.setup({
+    options: { router: true }, t: (key) => key,
+    add: (_, value) => { if (value.id === 'cursor-rules') pill = value; },
+    sessions: { current: () => current }, servers: { get: () => server },
+  });
+  try {
+    pill.show({ session: current });
+    await flush();
+    assert.equal(pill.show({ session: current }).rows[0].detail, 'cursor.scoped.unknown');
+    assert.deepEqual(inputs, [
+      { sessionID: 'cursor-legacy', globs: true }, { sessionID: 'cursor-legacy' },
+    ]);
+  } finally { cleanup(); }
 });
 
 test('empty, malformed, failed and disconnected snapshots are distinguishable', async () => {
@@ -231,6 +285,7 @@ test('invalid names and unexpected rule content fail closed', async () => {
     try {
       ui.show(here); await flush();
       assert.equal(ui.show(here).rows[0].id, 'failed');
+      // Malformed snapshot data is not an RPC compatibility failure, so only one list call happens.
       assert.equal(remote.calls.length, 1);
     } finally { ui.cleanup(); }
   }

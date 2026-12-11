@@ -128,7 +128,16 @@ Router-Schlüssel und Principal gespeichert; ein anderer Schlüssel oder Princip
 Auswahl. Eine automatische Übernahme bisheriger lokaler Auswahlen ist nicht vorgesehen.
 
 Regeln ohne Pfad- oder Inhaltsbedingung werden im Modellkontext bereitgestellt. Bedingte Regeln
-werden anhand der betroffenen Pfade oder des Inhalts zugeordnet. Beim Lesen werden Treffer dem
+werden anhand der betroffenen Pfade oder des Inhalts zugeordnet. Die Pfadzuordnung läuft im
+Serverprozess mit einem begrenzten Glob-Matcher ohne Prozessstart; nur beliebige
+Inhalts-Regexes laufen in einem killbaren Kindprozess. Schlägt die Zuordnung technisch fehl
+(Kindprozessfehler, Zeitlimit, Sättigung, ungültige Eingabe), werden keine Regeln erfunden und
+der Schritt wird nicht blockiert: er läuft ohne bedingte Treffer weiter, bereits eingespeiste
+Regeln bleiben im Kontext, der Ausfall wird einmalig per Warnung gemeldet. Vom Zuordnen
+unabhängige Ausfälle (Regelsatz nicht ladbar, Projektverzeichnis der Sitzung nicht ermittelbar)
+bleiben fail-closed, damit Regeln nicht still verschwinden; das Projektverzeichnis wird
+ausschließlich über die Session-API ermittelt, mit Retry, nie aus dem Plugin-Installationsordner
+geraten. Beim Lesen werden Treffer dem
 Tool-Ergebnis hinzugefügt; vor einem Schreibzugriff kann das Gate den Schritt zunächst mit dem
 Regeltext ablehnen, damit er anschließend wiederholt werden kann. `gate: false` aus dem Legacy-Modus
 schaltet dieses Router-Gate nicht ab. Das Gate prüft nur die unterstützten Dateitools (`read`,
@@ -145,7 +154,10 @@ Löschungen. Es sucht weder in anderen Sitzungsprojekten noch in übergeordneten
 
 `alwaysApply: true` fügt den Regeltext im `context`-Hook ein. Andere Regeln werden nur bei passenden
 `globs` über die unterstützten Dateitools bereitgestellt. Globs werden gegen projekt-relative Pfade
-geprüft; Pfade außerhalb des Projekts werden auch über Symlinks nicht berücksichtigt. Beim ersten
+geprüft; Pfade außerhalb des Projekts werden auch über Symlinks nicht berücksichtigt. Schlägt die
+Glob-Prüfung technisch fehl, laufen Schritt und Lesen ohne Cursor-Treffer weiter, ohne Regeln zu
+erfinden. Lässt sich das Sitzungsverzeichnis nicht ermitteln, bleibt der Schritt abgebrochen,
+statt Regeln still auszulassen. Beim ersten
 passenden Schreibversuch pro Sitzung und Regelversion fordert das Plugin mit dem Regeltext zum
 Wiederholen auf. Nach einem erfolgreichen Dateizugriff ergänzt es Treffer im Tool-Ergebnis.
 Regeln ohne `alwaysApply: true` und ohne Globs werden nicht automatisch eingefügt.
