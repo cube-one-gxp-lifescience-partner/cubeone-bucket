@@ -1,0 +1,39 @@
+stages:
+  - lint
+  - test
+
+default:
+  image: rust:1.96.0-bookworm
+  tags:
+    - default
+  interruptible: true
+
+cursor-rule-helper-lint:
+  stage: lint
+  timeout: 10m
+  script:
+    - rustup component add clippy
+    - cd native/cursor-rule-helper
+    - cargo clippy --locked --all-targets
+
+cursor-rule-helper-linux:
+  stage: test
+  needs:
+    - job: cursor-rule-helper-lint
+      artifacts: false
+  timeout: 10m
+  script:
+    - cd native/cursor-rule-helper
+    - cargo test --locked
+    - cargo build --locked --release
+    - test -x target/release/cursor-rule-helper
+    - base64 -w0 target/release/cursor-rule-helper > target/release/cursor-rule-helper.b64
+    - sha256sum target/release/cursor-rule-helper > target/release/cursor-rule-helper.sha256
+  artifacts:
+    name: "cursor-rule-helper-linux-${CI_COMMIT_SHA}"
+    access: developer
+    expire_in: 1 week
+    paths:
+      - native/cursor-rule-helper/target/release/cursor-rule-helper
+      - native/cursor-rule-helper/target/release/cursor-rule-helper.b64
+      - native/cursor-rule-helper/target/release/cursor-rule-helper.sha256
