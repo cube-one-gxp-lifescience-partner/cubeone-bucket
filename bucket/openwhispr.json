@@ -1,5 +1,5 @@
 {
-    "version": "1.12.5",
+    "version": "1.12.6",
     "description": "OpenWhispr dictation with local Orukeet, push-to-talk on RightControl, and the ProgramData model cache.",
     "homepage": "https://openwhispr.com/",
     "license": "MIT",
@@ -12,8 +12,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/OpenWhispr/openwhispr/releases/download/v1.12.5/OpenWhispr-Setup-1.12.5.exe#/dl.7z",
-            "hash": "6867dd707d24d960be383db2487166bfdfada5e6893c8555b635517f84bc8a89"
+            "url": "https://github.com/OpenWhispr/openwhispr/releases/download/v1.12.6/OpenWhispr-Setup-1.12.6.exe#/dl.7z",
+            "hash": "69d61669740ac95e64e0bea7edf23d8d4d5dfa4f00248b21fe7ae3b064f0833a"
         }
     },
     "env_set": {
