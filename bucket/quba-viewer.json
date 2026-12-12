@@ -1,8 +1,8 @@
 {
-    "version": "1.5.1",
+    "version": "2.1.0",
     "description": "Quba is a cross-platform viewer for electronic invoices (ZUGFeRD/Factur-X)",
     "license": "Apache-2.0",
-    "url": "https://github.com/ZUGFeRD/quba-viewer/releases/download/v1.5.1/Quba.1.5.1.msi",
+    "url": "https://github.com/ZUGFeRD/quba-viewer/releases/download/v2.1.0/Quba.2.1.0.msi",
     "homepage": "https://github.com/ZUGFeRD/quba-viewer",
     "installer": {
         "script": [
