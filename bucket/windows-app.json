@@ -1,0 +1,81 @@
+{
+    "version": "2.0.1750.0",
+    "description": "Windows App (Microsoft Remote Desktop client) for connecting to Windows 365, Azure Virtual Desktop and Remote Desktop PCs",
+    "homepage": "https://learn.microsoft.com/en-us/windows-app/",
+    "license": "Proprietary",
+    "url": "https://httpbin.org/robots.txt",
+    "pre_install": [
+        "# Lösche die Dummy-Datei",
+        "Remove-Item \"$dir\\robots.txt\" -ErrorAction SilentlyContinue",
+        "",
+        "$fwlink = 'https://go.microsoft.com/fwlink/?linkid=2262633'",
+        "$downloadPath = \"$dir\\WindowsApp.msix\"",
+        "",
+        "Write-Host 'Downloading Windows App from Microsoft CDN...' -ForegroundColor Blue",
+        "Add-Type -AssemblyName System.Net.Http",
+        "$handler = [System.Net.Http.HttpClientHandler]::new()",
+        "$handler.AllowAutoRedirect = $true",
+        "$handler.MaxAutomaticRedirections = 5",
+        "$httpClient = [System.Net.Http.HttpClient]::new($handler)",
+        "$httpClient.Timeout = [TimeSpan]::FromMinutes(10)",
+        "$httpClient.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)')",
+        "",
+        "$response = $httpClient.GetAsync($fwlink).Result",
+        "if (-not $response.IsSuccessStatusCode) {",
+        "    throw \"HTTP Error: $($response.StatusCode) - $($response.ReasonPhrase)\"",
+        "}",
+        "$finalUrl = $response.RequestMessage.RequestUri.ToString()",
+        "if ($finalUrl -notmatch 'WindowsApp_x64_Release_([\\d.]+)\\.msix') {",
+        "    throw \"Unexpected download URL: $finalUrl\"",
+        "}",
+        "$expectedVersion = $Matches[1]",
+        "if ($expectedVersion -ne $manifest.version) {",
+        "    throw \"Downloaded version $expectedVersion does not match manifest version $manifest.version\"",
+        "}",
+        "",
+        "$fileStream = [System.IO.File]::Create($downloadPath)",
+        "$response.Content.CopyToAsync($fileStream).Wait()",
+        "$fileStream.Close()",
+        "$response.Dispose()",
+        "$httpClient.Dispose()",
+        "",
+        "$fileInfo = Get-Item $downloadPath",
+        "if ($fileInfo.Length -lt 1MB) { throw 'Downloaded msix is unexpectedly small' }",
+        "Write-Host \"Windows App $expectedVersion downloaded ($([Math]::Round($fileInfo.Length/1MB, 1)) MB).\" -ForegroundColor Green"
+    ],
+    "checkver": {
+        "script": [
+            "$req = [System.Net.HttpWebRequest]::Create('https://go.microsoft.com/fwlink/?linkid=2262633')",
+            "$req.AllowAutoRedirect = $false",
+            "$resp = $req.GetResponse()",
+            "$resp.Headers['Location']",
+            "$resp.Close()"
+        ],
+        "regex": "WindowsApp_x64_Release_([\\d.]+)\\.msix"
+    },
+    "autoupdate": {
+        "url": "https://go.microsoft.com/fwlink/?linkid=2262633"
+    },
+    "installer": {
+        "script": [
+            "$msix = \"$dir\\WindowsApp.msix\"",
+            "if (-not (Test-Path $msix)) { throw 'Windows App msix package not found' }",
+            "Write-Host 'Installing Windows App (per-user, Microsoft-signed msix)...' -ForegroundColor Blue",
+            "Add-AppxPackage -Path $msix",
+            "Remove-Item $msix -ErrorAction SilentlyContinue",
+            "Write-Host 'Windows App installed. Updates are delivered via Windows Update / Store infrastructure.' -ForegroundColor Green"
+        ]
+    },
+    "uninstaller": {
+        "script": [
+            "Write-Host 'Removing Windows App (MicrosoftCorporationII.Windows365)...' -ForegroundColor Blue",
+            "Get-AppxPackage -Name 'MicrosoftCorporationII.Windows365' | Remove-AppxPackage",
+            "Write-Host 'Windows App removed.' -ForegroundColor Green"
+        ]
+    },
+    "notes": [
+        "Microsoft Store is not required: the msix is downloaded directly from Microsoft's CDN and is Microsoft-signed",
+        "After installation, updates are delivered automatically via Windows Update",
+        "Package family name: MicrosoftCorporationII.Windows365_8wekyb3d8bbwe"
+    ]
+}
