@@ -123,6 +123,37 @@ test('unavailable browser storage does not break the original preload', (context
   });
 });
 
+test('every Orukeet model file is pinned by size and SHA256', () => {
+  const hook = manifest.post_install.join('\n');
+  const files = ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt', 'bpe.vocab', 'LICENSE-WEIGHTS', 'NOTICE.md'];
+  for (const name of files) {
+    const line = hook.split('\n').find((text) => text.includes(`'${name}' = @{`));
+    assert.ok(line, `missing pin for ${name}`);
+    assert.match(line, /Size = \[int64\]\d+; Sha256 = '[0-9a-f]{64}'/);
+  }
+});
+
+test('a model file with the right size but a wrong SHA256 fails the check', { skip: process.platform !== 'win32' }, (context) => {
+  const { spawnSync } = require('node:child_process');
+  const hook = manifest.post_install;
+  const s = hook.indexOf('$expected = @{');
+  const e = hook.indexOf('$ready = Test-OrukeetFiles');
+  assert.ok(s > 0 && e > s);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orukeet-check-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const names = ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt', 'bpe.vocab', 'LICENSE-WEIGHTS', 'NOTICE.md'];
+  // Fixture files are small, so the pinned sizes are replaced by the fixture sizes.
+  // That way only the SHA256 comparison can reject them.
+  for (const name of names) fs.writeFileSync(path.join(directory, name), Buffer.from('not the pinned model'));
+  const body = hook.slice(s, e + 1).join('\n').replace(/Size = \[int64\]\d+/g, `Size = [int64]${Buffer.byteLength('not the pinned model')}`);
+  const script = path.join(directory, 'check.ps1');
+  const dirPs = directory.replace(/'/g, "''");
+  fs.writeFileSync(script, `$modelDir = '${dirPs}'\n${body}\nWrite-Host "READY=$ready"\n`, 'utf8');
+  const result = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], { encoding: 'utf8' });
+  assert.match(result.stdout, /has SHA256 /);
+  assert.match(result.stdout, /READY=False/);
+});
+
 test('manifest uses the application runtime and matches first-start hotkey', () => {
   const hook = manifest.post_install.join('\n');
   assert.ok(hook.includes("$env:ELECTRON_RUN_AS_NODE = '1'"));
