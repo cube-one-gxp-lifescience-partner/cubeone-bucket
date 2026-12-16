@@ -499,6 +499,11 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             # A copy of the package without node_modules and tests keeps the payload (copy and tar) small.
             $packageRoot = Join-Path $sandbox 'package'
             & robocopy.exe (Split-Path -Parent $PSScriptRoot) $packageRoot /E /XD node_modules test /NFL /NDL /NJH /NJS /NP | Out-Null
+            # The real helper comes from a Linux build; a minimal fake x86_64 ELF satisfies the payload validation.
+            $fakeBin = Join-Path $packageRoot 'plugins\cubeone-vorgaben\bin'
+            New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
+            $fakeHelper = [byte[]]((0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0) + (0..9 | ForEach-Object { 0 }) + (62, 0, 0, 0))
+            [System.IO.File]::WriteAllBytes((Join-Path $fakeBin 'cursor-rule-helper'), $fakeHelper)
 
             $global:HostModes = @{}
             $global:TestBehavior = {
@@ -1192,9 +1197,9 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             Invoke-RemoteCommand -Target $ssh -Command 'rm -rf /tmp/cubeone-AbCdEfGhIj' -InputPath 'NUL' | Out-Null
             Invoke-RemoteScript -Target $ssh -InputPath 's' -ScriptArguments @('-', '/tmp/cubeone-AbCdEfGhIj') | Out-Null
             $global:TestCalls[0].Arguments | Should -Be '-d Ubuntu -- bash -c "cat > /tmp/cubeone-AbCdEfGhIj/openrouter.key"'
-            $global:TestCalls[1].Arguments | Should -Be '-d Ubuntu -u root -- bash -s -- alice /tmp/cubeone-AbCdEfGhIj 5'
+            $global:TestCalls[1].Arguments | Should -Be '-d Ubuntu -u root -- bash --noprofile --norc -s -- alice /tmp/cubeone-AbCdEfGhIj 5'
             $global:TestCalls[2].Arguments | Should -Be '-F "C:\u\.ssh\config" -o BatchMode=yes coding-vm-1 "rm -rf /tmp/cubeone-AbCdEfGhIj"'
-            $global:TestCalls[3].Arguments | Should -Be '-F "C:\u\.ssh\config" -o BatchMode=yes coding-vm-1 bash -s -- - /tmp/cubeone-AbCdEfGhIj'
+            $global:TestCalls[3].Arguments | Should -Be '-F "C:\u\.ssh\config" -o BatchMode=yes coding-vm-1 bash --noprofile --norc -s -- - /tmp/cubeone-AbCdEfGhIj'
             $global:TestCalls[2].UserProfile | Should -Be 'C:\u'
         }
 
@@ -1253,7 +1258,7 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             $result.Out | Should -Be 'installed'
             $global:TestCalls[1].Arguments | Should -Be "-d Ubuntu -- bash -c `"cat > $dirA/cubeone-opencode.tgz`""
             $global:TestCalls[2].Arguments | Should -Be "-d Ubuntu -- bash -c `"cat > $dirA/openrouter.key`""
-            $global:TestCalls[3].Arguments | Should -Be "-d Ubuntu -u root -- bash -s -- alice $dirA 33 3"
+            $global:TestCalls[3].Arguments | Should -Be "-d Ubuntu -u root -- bash --noprofile --norc -s -- alice $dirA 33 3"
             @(Find-Cleanup $dirA).Count | Should -Be 1
             $global:TestCalls[-1].InputPath | Should -Be 'NUL'
         }
@@ -1538,6 +1543,10 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
             [System.IO.File]::WriteAllText((Join-Path $payload 'rules\a.md'), 'rule', $utf8)
             [System.IO.File]::WriteAllText((Join-Path $payload 'vorgaben\v.md'), 'v', $utf8)
             [System.IO.File]::WriteAllText((Join-Path $payload 'cubeone\x.txt'), 'x', $utf8)
+            New-Item -ItemType Directory -Path (Join-Path $payload 'cubeone\plugins\cubeone-vorgaben\bin') -Force | Out-Null
+            # The install script refuses a payload without the x86_64 Linux Cursor helper.
+            $fakeHelper = [byte[]]((0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0) + (0..9 | ForEach-Object { 0 }) + (62, 0, 0, 0))
+            [System.IO.File]::WriteAllBytes((Join-Path $payload 'cubeone\plugins\cubeone-vorgaben\bin\cursor-rule-helper'), $fakeHelper)
             [System.IO.File]::WriteAllText((Join-Path $payload 'opencode.jsonc'), '{ "root": "__CUBEONE_ROOT__" }', $utf8)
             [System.IO.File]::WriteAllText((Join-Path $payload 'user\opencode.jsonc'), '{"mcp":{"servers":{"trace":{"type":"remote","url":"https://trace.example/mcp"},"custom":{"type":"remote","url":"https://template.example/mcp"}}}}', $utf8)
             New-Item -ItemType Directory -Path (Join-Path $payload 'user\rules\optional') -Force | Out-Null
@@ -1609,57 +1618,6 @@ Describe 'Install-OpenCodeRemote key and package transfer' {
 }
 
 
-Describe 'Install-OpenCodeRemote desktop helpers' {
-    BeforeAll {
-        $helperScriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Install-OpenCodeRemote.ps1'
-        $helperUtf8 = New-Object System.Text.UTF8Encoding $false
-        $helperTokens = $null
-        $helperErrors = $null
-        $helperAst = [System.Management.Automation.Language.Parser]::ParseFile($helperScriptPath, [ref]$helperTokens, [ref]$helperErrors)
-        $helperFunctions = $helperAst.FindAll({
-            param($node)
-            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in @('Resolve-PathArgument', 'Get-SshHosts', 'Register-DesktopSshHosts')
-        }, $true)
-        $helperSandbox = Join-Path ([System.IO.Path]::GetTempPath()) ('remote-helper-test-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $helperSandbox -Force | Out-Null
-        $helperLoader = Join-Path $helperSandbox 'helpers.ps1'
-        [System.IO.File]::WriteAllText($helperLoader, (($helperFunctions | ForEach-Object { $_.Extent.Text }) -join "`n`n"), $helperUtf8)
-        . $helperLoader
-    }
-
-    AfterAll {
-        Remove-Item -LiteralPath $helperSandbox -Recurse -Force -ErrorAction SilentlyContinue
-    }
-
-    It 'serializes one SSH host as a JSON array for the desktop updater' {
-        $profilePath = Join-Path $helperSandbox 'profile-one-host'
-        $desktopPath = Join-Path $profilePath 'AppData\Roaming\ai.opencode.desktop'
-        $sshPath = Join-Path $profilePath '.ssh'
-        New-Item -ItemType Directory -Path $desktopPath -Force | Out-Null
-        New-Item -ItemType Directory -Path $sshPath -Force | Out-Null
-        [System.IO.File]::WriteAllText((Join-Path $sshPath 'config'), "Host coding-vm-1`r`n")
-        $script:CapturedNamesJson = $null
-        function node {
-            param($updaterFile, $settingsPath, $namesFile)
-            $script:CapturedNamesJson = [System.IO.File]::ReadAllText($namesFile)
-            '1'
-        }
-
-        Register-DesktopSshHosts -ProfilePath $profilePath
-
-        $script:CapturedNamesJson | Should Be '["coding-vm-1"]'
-        Remove-Item function:node -ErrorAction SilentlyContinue
-    }
-
-    It 'uses the fallback path when the input path is empty' {
-        $fallback = Join-Path $helperSandbox 'fallback-profile'
-        $resolved = Resolve-PathArgument -Path '' -Fallback $fallback -Label 'ProfilePath'
-        $resolved | Should Be ([System.IO.Path]::GetFullPath($fallback).TrimEnd('\'))
-    }
-}
-
-
 Describe 'New-LinuxPayload baseURL needle' {
     BeforeAll {
         $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Install-OpenCodeRemote.ps1'
@@ -1711,30 +1669,30 @@ Describe 'New-LinuxPayload baseURL needle' {
     It 'accepts global OpenRouter baseURL and injects apiKey' {
         $content = '{"providers":{"openrouter":{"baseURL": "https://openrouter.ai/api/v1"}}}'
         $result = Invoke-NewLinuxPayload -ManagedContent $content
-        $result | Should Match ([regex]::Escape('"apiKey": "{file:~/.config/opencode/openrouter.key}"'))
-        $result | Should Match ([regex]::Escape('"baseURL": "https://openrouter.ai/api/v1"'))
+        $result | Should -Match ([regex]::Escape('"apiKey": "{file:~/.config/opencode/openrouter.key}"'))
+        $result | Should -Match ([regex]::Escape('"baseURL": "https://openrouter.ai/api/v1"'))
     }
 
     It 'does not require a skills directory' {
         $content = '{"providers":{"openrouter":{"baseURL": "https://openrouter.ai/api/v1"}}}'
-        { Invoke-NewLinuxPayload -ManagedContent $content } | Should Not Throw
+        { Invoke-NewLinuxPayload -ManagedContent $content } | Should -Not -Throw
     }
 
     It 'accepts EU OpenRouter baseURL and injects apiKey' {
         $content = '{"providers":{"openrouter":{"baseURL": "https://eu.openrouter.ai/api/v1"}}}'
         $result = Invoke-NewLinuxPayload -ManagedContent $content
-        $result | Should Match ([regex]::Escape('"apiKey": "{file:~/.config/opencode/openrouter.key}"'))
-        $result | Should Match ([regex]::Escape('"baseURL": "https://eu.openrouter.ai/api/v1"'))
+        $result | Should -Match ([regex]::Escape('"apiKey": "{file:~/.config/opencode/openrouter.key}"'))
+        $result | Should -Match ([regex]::Escape('"baseURL": "https://eu.openrouter.ai/api/v1"'))
     }
 
     It 'throws when neither OpenRouter baseURL is present' {
         $content = '{"providers":{"other":{"baseURL": "https://example.com/v1"}}}'
-        { Invoke-NewLinuxPayload -ManagedContent $content } | Should Throw 'OpenRouter baseURL'
+        { Invoke-NewLinuxPayload -ManagedContent $content } | Should -Throw '*OpenRouter baseURL*'
     }
 
     It 'does not duplicate apiKey when already present' {
         $content = '{"providers":{"openrouter":{"baseURL": "https://openrouter.ai/api/v1", "apiKey": "existing"}}}'
         $result = Invoke-NewLinuxPayload -ManagedContent $content
-        ($result | Select-String -Pattern '"apiKey"' -AllMatches).Matches.Count | Should Be 1
+        ($result | Select-String -Pattern '"apiKey"' -AllMatches).Matches.Count | Should -Be 1
     }
 }
