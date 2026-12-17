@@ -43,7 +43,7 @@ const withArchive = (context, callback) => {
 test('fresh renderer receives current preferences before the original preload', (context) => {
   withArchive(context, (archivePath) => {
     const values = new Map();
-    const localStorage = { get length() { return values.size; }, setItem(key, value) { values.set(key, value); } };
+    const localStorage = { get length() { return values.size; }, setItem(key, value) { values.set(key, value); }, getItem(key) { return values.get(key) ?? null; } };
     const renderer = { localStorage, console };
     vm.runInNewContext(unpack(fs.readFileSync(archivePath)).text, renderer);
     assert.equal(renderer.originalPreloadRan, true);
@@ -52,7 +52,7 @@ test('fresh renderer receives current preferences before the original preload', 
     assert.equal(values.get('localTranscriptionProvider'), 'nvidia');
     assert.equal(values.get('parakeetModel'), 'orukeet-v0.1.0');
     assert.equal(values.get('dictationKey'), 'RightControl');
-    assert.equal(values.get('cleanupProvider'), 'openrouter');
+    assert.equal(values.get('cleanupProvider'), 'custom');
     assert.equal(values.get('cleanupModel'), '~anthropic/claude-haiku-latest');
     assert.equal(values.get('useDictationAgent'), 'false');
     assert.equal(values.get('enterpriseSetupMode'), 'manual');
@@ -67,12 +67,26 @@ test('fresh renderer receives current preferences before the original preload', 
   });
 });
 
-test('existing profiles remain untouched, including deliberately missing preferences', (context) => {
+test('existing profiles are migrated to the custom endpoint, other settings stay', (context) => {
   withArchive(context, (archivePath) => {
-    const values = new Map([['onboardingCompleted', 'true'], ['dictationKey', 'F8']]);
-    const localStorage = { get length() { return values.size; }, setItem(key, value) { values.set(key, value); } };
+    const values = new Map([['onboardingCompleted', 'true'], ['dictationKey', 'F8'], ['cleanupProvider', 'openrouter']]);
+    const localStorage = { get length() { return values.size; }, setItem(key, value) { values.set(key, value); }, getItem(key) { return values.get(key) ?? null; } };
     vm.runInNewContext(unpack(fs.readFileSync(archivePath)).text, { localStorage, console });
-    assert.deepEqual([...values], [['onboardingCompleted', 'true'], ['dictationKey', 'F8']]);
+    assert.equal(values.get('cleanupProvider'), 'custom');
+    assert.equal(values.get('cleanupProviderEndpoint'), 'https://eu.openrouter.ai/api/v1');
+    assert.equal(values.get('onboardingCompleted'), 'true');
+    assert.equal(values.get('dictationKey'), 'F8');
+    assert.equal(values.size, 4);
+  });
+});
+
+test('a profile already on the custom endpoint stays untouched', (context) => {
+  withArchive(context, (archivePath) => {
+    const values = new Map([['cleanupProvider', 'custom'], ['cleanupProviderEndpoint', 'https://eu.openrouter.ai/api/v1'], ['dictationKey', 'F8']]);
+    const before = [...values];
+    const localStorage = { get length() { return values.size; }, setItem(key, value) { values.set(key, value); }, getItem(key) { return values.get(key) ?? null; } };
+    vm.runInNewContext(unpack(fs.readFileSync(archivePath)).text, { localStorage, console });
+    assert.deepEqual([...values], before);
   });
 });
 
@@ -102,7 +116,7 @@ test('upgrade replaces the earlier seed rather than stacking preloads', (context
     const text = unpack(fs.readFileSync(archivePath)).text;
     assert.ok(!text.includes('cubeone-openwhispr-defaults-v1'));
     const values = new Map();
-    const renderer = { localStorage: { get length() { return values.size; }, setItem(key, value) { values.set(key, value); } }, console };
+    const renderer = { localStorage: { get length() { return values.size; }, setItem(key, value) { values.set(key, value); }, getItem(key) { return values.get(key) ?? null; } }, console };
     vm.runInNewContext(text, renderer);
     assert.equal(renderer.legacySeedRan, undefined);
     assert.equal(renderer.originalPreloadRan, true);
