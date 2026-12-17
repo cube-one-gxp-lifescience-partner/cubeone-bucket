@@ -175,3 +175,95 @@ test('manifest uses the application runtime and matches first-start hotkey', () 
   assert.ok(hook.includes('DICTATION_KEY=RightControl'));
   assert.ok(!hook.includes('$envText ='));
 });
+
+const portPatchStart = manifest.post_install.indexOf("$portPatchSource = @'") + 1;
+const portPatchEnd = manifest.post_install.indexOf("'@", portPatchStart);
+assert.ok(portPatchStart > 0 && portPatchEnd > portPatchStart);
+const portPatchSource = manifest.post_install.slice(portPatchStart, portPatchEnd).join('\n');
+const portFixture = () => {
+  const parakeet = Buffer.from(
+    'const x = 1;\n    this.port = await findAvailablePort(PORT_RANGE_START, PORT_RANGE_END);\nmodule.exports = x;\n'
+  );
+  const header = {
+    files: {
+      src: {
+        files: {
+          helpers: {
+            files: {
+              'parakeetWsServer.js': {
+                offset: '0',
+                size: parakeet.length,
+                integrity: { algorithm: 'SHA256', blockSize: 16, hash: '', blocks: [] },
+              },
+              'untouched.js': { offset: String(parakeet.length), size: 4 },
+            },
+          },
+        },
+      },
+    },
+  };
+  const json = Buffer.from(JSON.stringify(header));
+  const padded = Math.ceil(json.length / 4) * 4;
+  const prefix = Buffer.alloc(16 + padded);
+  prefix.writeUInt32LE(4, 0);
+  prefix.writeUInt32LE(8 + padded, 4);
+  prefix.writeUInt32LE(4 + padded, 8);
+  prefix.writeUInt32LE(json.length, 12);
+  json.copy(prefix, 16);
+  return Buffer.concat([prefix, parakeet, Buffer.from('KEEP')]);
+};
+const readEntry = (archivePath, name) => {
+  const archive = fs.readFileSync(archivePath);
+  const bodyOffset = 8 + archive.readUInt32LE(4);
+  const header = JSON.parse(archive.subarray(16, 16 + archive.readUInt32LE(12)));
+  const files = header.files.src.files.helpers.files;
+  const entry = files[name];
+  const start = bodyOffset + Number(entry.offset);
+  return { archive, header, entry, text: archive.subarray(start, start + entry.size).toString() };
+};
+const portPatch = (archivePath) =>
+  vm.runInNewContext(portPatchSource, {
+    require,
+    Buffer,
+    process: { argv: ['node', 'port-patch.cjs', archivePath] },
+    console: { log() {} },
+  });
+
+test('the port patch replaces the fixed range with an OS-assigned port', (context) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openwhispr-port-patch-test-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const archivePath = path.join(directory, 'app.asar');
+  fs.writeFileSync(archivePath, portFixture());
+  portPatch(archivePath);
+  const { header, text } = readEntry(archivePath, 'parakeetWsServer.js');
+  assert.ok(!text.includes('findAvailablePort(PORT_RANGE_START'));
+  assert.ok(text.includes('server.listen({ port: 0, host: "0.0.0.0" }'));
+  // The patched content was appended and the header points at it.
+  const bodyOffset = 8 + fs.readFileSync(archivePath).readUInt32LE(4);
+  assert.equal(Number(header.files.src.files.helpers.files['parakeetWsServer.js'].offset) + bodyOffset,
+    fs.readFileSync(archivePath).length - text.length);
+  const integrity = header.files.src.files.helpers.files['parakeetWsServer.js'].integrity;
+  assert.equal(integrity.hash, crypto.createHash('sha256').update(text).digest('hex'));
+  const other = readEntry(archivePath, 'untouched.js');
+  assert.equal(other.text, 'KEEP');
+  // Running the patch again changes nothing.
+  const before = fs.readFileSync(archivePath);
+  portPatch(archivePath);
+  assert.deepEqual(fs.readFileSync(archivePath), before);
+});
+
+test('the port patch refuses an unexpected parakeet layout', (context) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openwhispr-port-patch-test-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const archivePath = path.join(directory, 'app.asar');
+  const archive = portFixture();
+  // Drop the statement the patch expects; the patched code must never be guessed at.
+  const bodyOffset = 8 + archive.readUInt32LE(4);
+  const header = JSON.parse(archive.subarray(16, 16 + archive.readUInt32LE(12)));
+  const entry = header.files.src.files.helpers.files['parakeetWsServer.js'];
+  archive.subarray(bodyOffset + Number(entry.offset), bodyOffset + Number(entry.offset) + entry.size)
+    .write('const changed = true;');
+  fs.writeFileSync(archivePath, archive);
+  assert.throws(() => portPatch(archivePath), /port code not found/);
+  assert.deepEqual(readEntry(archivePath, 'parakeetWsServer.js').text.startsWith('const changed'), true);
+});
