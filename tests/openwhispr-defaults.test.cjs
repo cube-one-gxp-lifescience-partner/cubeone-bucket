@@ -180,10 +180,13 @@ const portPatchStart = manifest.post_install.indexOf("$portPatchSource = @'") + 
 const portPatchEnd = manifest.post_install.indexOf("'@", portPatchStart);
 assert.ok(portPatchStart > 0 && portPatchEnd > portPatchStart);
 const portPatchSource = manifest.post_install.slice(portPatchStart, portPatchEnd).join('\n');
-const portFixture = () => {
-  const parakeet = Buffer.from(
-    'const x = 1;\n    this.port = await findAvailablePort(PORT_RANGE_START, PORT_RANGE_END);\nmodule.exports = x;\n'
-  );
+// 1.11.0 shipped the statement with LF endings, 1.12.7 assigns a local with CRLF.
+const PORT_BODIES = {
+  '1.11.0': 'const x = 1;\n    this.port = await findAvailablePort(PORT_RANGE_START, PORT_RANGE_END);\nmodule.exports = x;\n',
+  '1.12.7': 'const x = 1;\r\n\r\n    const port = await findAvailablePort(PORT_RANGE_START, PORT_RANGE_END, {\r\n      startAfter: this.takenPort,\r\n    });\r\n    stopSignal.throwIfAborted();\r\n    this.port = port;\r\nmodule.exports = x;\r\n',
+};
+const portFixture = (version = '1.11.0') => {
+  const parakeet = Buffer.from(PORT_BODIES[version]);
   const header = {
     files: {
       src: {
@@ -247,6 +250,23 @@ test('the port patch replaces the fixed range with an OS-assigned port', (contex
   const other = readEntry(archivePath, 'untouched.js');
   assert.equal(other.text, 'KEEP');
   // Running the patch again changes nothing.
+  const before = fs.readFileSync(archivePath);
+  portPatch(archivePath);
+  assert.deepEqual(fs.readFileSync(archivePath), before);
+});
+
+test('the port patch handles the 1.12.7 CRLF layout and keeps the downstream assignment', (context) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openwhispr-port-patch-test-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const archivePath = path.join(directory, 'app.asar');
+  fs.writeFileSync(archivePath, portFixture('1.12.7'));
+  portPatch(archivePath);
+  const { text } = readEntry(archivePath, 'parakeetWsServer.js');
+  assert.ok(!text.includes('findAvailablePort(PORT_RANGE_START'));
+  assert.ok(text.includes('const port = await new Promise((resolve, reject) =>'));
+  assert.ok(text.includes('server.listen({ port: 0, host: "0.0.0.0" }'));
+  // `this.port = port;` after the replaced call must survive unchanged.
+  assert.ok(text.includes('stopSignal.throwIfAborted();\n    this.port = port;'));
   const before = fs.readFileSync(archivePath);
   portPatch(archivePath);
   assert.deepEqual(fs.readFileSync(archivePath), before);
