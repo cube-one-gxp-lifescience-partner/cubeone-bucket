@@ -5,26 +5,19 @@
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://opencode.ai/files/bin/2.6.3/opencode-desktop-win-x64.exe#/dl.7z",
-            "hash": "0d3aac707352bca493cfd396dabcd3222f60e16bbe8be2d02225529cd12a4409"
+            "url": "https://opencode.ai/files/bin/2.6.3/opencode-desktop-win-x64.zip",
+            "hash": "49d24741152320dd7acb1abf85c2de6aa15fe5a63e199e73027550957a263477"
         }
-    },
-    "installer": {
-        "script": [
-            "Expand-7zipArchive \"$dir\\`$PLUGINSDIR\\app-64.7z\" \"$dir\"",
-            "Remove-Item \"$dir\\`$PLUGINSDIR\", \"$dir\\`$R0\" -Recurse -Force -ErrorAction SilentlyContinue",
-            "Remove-Item \"$dir\\Uninstall OpenCode.exe\", \"$dir\\resources\\app-update.yml\" -Force -ErrorAction SilentlyContinue"
-        ]
     },
     "bin": [
         [
-            "resources\\opencode-cli.exe",
+            "opencode-cli.exe",
             "opencode"
         ]
     ],
     "shortcuts": [
         [
-            "OpenCode.exe",
+            "opencode-desktop.exe",
             "OpenCode"
         ]
     ],
@@ -35,8 +28,12 @@
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://opencode.ai/files/bin/$version/opencode-desktop-win-x64.exe#/dl.7z"
+                "url": "https://opencode.ai/files/bin/$version/opencode-desktop-win-x64.zip"
             }
+        },
+        "hash": {
+            "url": "https://opencode.ai/update/api/latest/desktop/opencode",
+            "jsonpath": "$.metadata.files['$basename'].sha256"
         }
     }
 }

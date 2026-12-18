@@ -11,18 +11,17 @@ const config = readManifest('opencode-cubeone');
 
 test('Desktop keeps the upstream download, hash, CLI and shortcut', () => {
     assert.match(desktop.version, /^\d+\.\d+\.\d+$/);
-    assert.equal(desktop.architecture['64bit'].url, `https://opencode.ai/files/bin/${desktop.version}/opencode-desktop-win-x64.exe#/dl.7z`);
+    assert.equal(desktop.architecture['64bit'].url, `https://opencode.ai/files/bin/${desktop.version}/opencode-desktop-win-x64.zip`);
     assert.match(desktop.architecture['64bit'].hash, /^[a-f0-9]{64}$/);
-    assert.deepEqual(desktop.bin, [['resources\\opencode-cli.exe', 'opencode']]);
-    assert.deepEqual(desktop.shortcuts, [['OpenCode.exe', 'OpenCode']]);
-    assert.equal(desktop.autoupdate.architecture['64bit'].url, 'https://opencode.ai/files/bin/$version/opencode-desktop-win-x64.exe#/dl.7z');
+    assert.deepEqual(desktop.bin, [['opencode-cli.exe', 'opencode']]);
+    assert.deepEqual(desktop.shortcuts, [['opencode-desktop.exe', 'OpenCode']]);
+    assert.equal(desktop.autoupdate.architecture['64bit'].url, 'https://opencode.ai/files/bin/$version/opencode-desktop-win-x64.zip');
 });
 
 test('Desktop contains no configuration download, installer or managed uninstaller', () => {
     assert.doesNotMatch(JSON.stringify(desktop), /cubeone|ProgramData|RequireManagedUpdate/i);
     assert.equal(desktop.uninstaller, undefined);
-    assert.equal(desktop.installer.script.length, 3);
-    assert.match(desktop.installer.script[0], /Expand-7zipArchive/);
+    assert.equal(desktop.installer, undefined);
 });
 
 test('configuration has its own matching version and a one-way Desktop dependency', () => {
